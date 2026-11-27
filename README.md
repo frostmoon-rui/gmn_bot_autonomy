@@ -16,11 +16,13 @@ python -m build
 ```
 
 The host passes an async model caller, normalized addressed events, and a
-private SQLite path. The runtime accepts `autonomy remember: TEXT`,
-`autonomy chat: TEXT`, and `autonomy forget` privately. `autonomy run status`
-is one of four parameterless native tools that the host can dispatch.
-Memories are isolated by bot account and speaker, expire after 30 days,
-and are included as quoted data only in explicitly routed private chats.
+private SQLite path. Send `autonomy` for a command guide. Address the bot in any
+group to use `autonomy chat: TEXT` or run a native tool such as
+`autonomy run status`. Group dialogue uses the current question as context.
+Private chat additionally supports `autonomy remember: TEXT`, `autonomy recall`,
+and `autonomy forget`. The recall command lists recent entries directly from
+SQLite and can run when the text model is unavailable. Memories are isolated by
+bot account and speaker and expire after 30 days.
 A heartbeat prunes expired entries. SQLite work runs in a thread. The model
 caller has a deadline and a circuit breaker. There are no runtime dependencies.
 

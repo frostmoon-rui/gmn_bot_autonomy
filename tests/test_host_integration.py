@@ -88,3 +88,24 @@ def test_memory_forget_is_explicit_and_model_failure_declines(tmp_path):
         assert runtime.storage.recall((1, 2), runtime.clock()) == []
 
     asyncio.run(case())
+
+def test_group_chat_never_reads_private_memory(tmp_path):
+    async def case():
+        seen = []
+
+        async def model(instruction, payload):
+            seen.append(json.loads(payload))
+            return "Group answer"
+
+        engine = await ActiveLearningRuntime.open(tmp_path / "state.sqlite3", model)
+        await engine.handle_incoming_event(HostEvent(1, 2, None, True, "autonomy remember: telescope test"))
+        result = await engine.handle_incoming_event(HostEvent(1, 2, 3, True, "autonomy chat: What is a telescope?"))
+        assert result.value == "Group answer"
+        assert seen == [{"message": "What is a telescope?", "memories": []}]
+        for command in ("autonomy recall", "autonomy forget"):
+            assert (await engine.handle_incoming_event(HostEvent(1, 2, 3, True, command))).value.startswith("Use private")
+        assert (await engine.handle_incoming_event(HostEvent(1, 2, None, True, "autonomy recall"))).value == "telescope test"
+        assert "autonomy chat" in (await engine.handle_incoming_event(HostEvent(1, 2, 3, True, "autonomy"))).value
+        assert await engine.handle_incoming_event(HostEvent(1, 2, 3, False, "autonomy chat: Hello")) is None
+
+    asyncio.run(case())
