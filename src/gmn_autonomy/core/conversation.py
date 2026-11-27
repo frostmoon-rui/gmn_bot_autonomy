@@ -30,6 +30,7 @@ class Plan:
     transient: bool = False
     format_text: bool = True
     bubble_limit: int | None = None
+    budgeted: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -82,14 +83,22 @@ def render(text, *, group=False, passive=False, phase_name="normal", bubble_limi
     if bubble_limit is not None:
         limit = min(limit, bubble_limit)
     target = 32 if re.search(r"[\u3400-\u9fff]", natural) else 85
+    ceiling = target * 2
     bubbles = []
     for value in candidates:
-        if bubbles and (len(bubbles[-1]) + len(value) <= target or len(bubbles) == limit):
-            joiner = "" if re.search(r"[。！？；\u3400-\u9fff]$", bubbles[-1]) and re.match(r"[\u3400-\u9fff]", value) else " "
+        joiner = "" if not bubbles or (re.search(r"[。！？；\u3400-\u9fff]$", bubbles[-1]) and re.match(r"[\u3400-\u9fff]", value)) else " "
+        if bubbles and len(bubbles[-1]) + len(joiner) + len(value) <= target:
+            bubbles[-1] += joiner + value
+        elif len(bubbles) < limit:
+            bubbles.append(value if len(value) <= ceiling else value[:ceiling-1].rstrip() + "…")
+        elif len(bubbles[-1]) + len(joiner) + len(value) <= ceiling:
             bubbles[-1] += joiner + value
         else:
-            bubbles.append(value)
-    bubbles = tuple(value.rstrip("。").rstrip() or value for value in bubbles)
+            bubbles[-1] = bubbles[-1].rstrip("。.…") + "…"
+            break
+    last = bubbles[-1]
+    bubbles[-1] = last.removesuffix("。").rstrip() or last
+    bubbles = tuple(bubbles)
     factor = 1.22 if phase_name in {"sleepy", "do_not_disturb"} else 0.9 if phase_name == "active" else 1
     delays = tuple(round(min(2.5, max(0.8, (0.62 + len(value) * 0.026) * factor)), 2)
                    for value in bubbles[1:])

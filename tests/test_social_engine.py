@@ -44,7 +44,10 @@ def test_scene_and_budget_are_room_scoped_and_do_not_block_direct_replies(tmp_pa
         assert phase(instant(23)) == "sleepy"
         assert (await engine.social.prepare(room, ("shut up",), passive=True)).action == "silence"
         assert (await engine.social.prepare(room, ("urgent help",), passive=True)).action == "silence"
+        plan = await engine.social.prepare(room, (), passive=True)
+        assert plan.action == "ack"
         assert (await engine.social.prepare(room, (), passive=True)).action == "ack"
+        await engine.social.consume(room, plan)
         assert (await engine.social.prepare(room, (), passive=True)).action == "silence"
         assert (await engine.social.prepare(other, (), passive=True)).action == "ack"
         direct = await engine.social.prepare(room)
@@ -108,7 +111,7 @@ def test_group_review_ignores_private_episode_content_and_separates_speakers(tmp
         await engine.social.tick()
         model.assert_awaited_once()
         assert engine.social.storage.read(scope(a))["room"] == "quiet"
-        assert engine.social.storage.recall((1, "private", 2), now) == []
+        assert engine.social.memory.recall((1, "private", 2), now) == []
 
     asyncio.run(case())
 
@@ -138,7 +141,7 @@ def test_revocation_cancels_inflight_review_and_private_learning_is_opt_in(tmp_p
         await asyncio.sleep(0)
         finish.set()
         await asyncio.gather(processing, forgetting)
-        assert engine.social.storage.recall(scope(a), now) == []
+        assert engine.social.memory.recall(scope(a), now) == []
 
     asyncio.run(case())
 

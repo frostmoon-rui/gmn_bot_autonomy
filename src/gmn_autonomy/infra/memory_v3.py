@@ -1,6 +1,9 @@
 """Scoped memories and a durable queue for consented social outreach."""
 from contextlib import closing
 from dataclasses import dataclass
+from uuid import uuid4
+
+from .storage import retry_write
 
 DAY = 86400
 SCHEMA = """
@@ -21,6 +24,9 @@ CREATE TABLE IF NOT EXISTS social_outreach_v3(
 CREATE TABLE IF NOT EXISTS social_outreach_budget_v3(
  bot INTEGER NOT NULL, day INTEGER NOT NULL, used INTEGER NOT NULL, sent REAL NOT NULL,
  PRIMARY KEY(bot,day));
+CREATE TABLE IF NOT EXISTS social_pending_delivery(
+ bot INTEGER PRIMARY KEY, token TEXT NOT NULL, expires REAL NOT NULL,
+ kind TEXT NOT NULL, owner INTEGER NOT NULL, due REAL, topic TEXT);
 """
 TOPICS = frozenset({"astronomy", "cats", "music", "games", "books", "cooking", "plants", "weather"})
 TYPES = frozenset({"exam", "interview", "presentation", "performance", "wellbeing"})
@@ -52,28 +58,40 @@ class MemoryStore:
                          (*self._permission_scope(scope), speaker)).fetchone()
         return not row or bool(row[0])
 
+    @retry_write
     def set_learning(self, scope, speaker, enabled):
         with closing(self.episodes.connect()) as db, db:
             db.execute("INSERT OR REPLACE INTO social_permissions_v3 VALUES(?,?,?,?,?)", (*self._permission_scope(scope), speaker, int(enabled)))
             if not enabled:
-                self._delete(db, scope, speaker)
-                if scope[1] == "private":
-                    db.execute("DELETE FROM social_outreach_v3 WHERE bot=? AND kind=? AND owner=?", scope)
+                self._delete(db, scope, speaker, stop_outreach=True)
 
+    @retry_write
     def forget(self, scope, speaker):
         with closing(self.episodes.connect()) as db, db:
             self._delete(db, scope, speaker)
-            if scope[1] == "private":
-                db.execute("UPDATE social_outreach_v3 SET due=NULL,topic='' WHERE bot=? AND kind=? AND owner=?", scope)
 
     @staticmethod
-    def _delete(db, scope, speaker):
+    def _delete(db, scope, speaker, *, stop_outreach=False):
         bot, kind, owner = scope
         if kind == "group":
             db.execute("DELETE FROM social_memories_v3 WHERE bot=? AND kind='group' AND speaker=?", (bot, speaker))
+            db.execute("""DELETE FROM social_profiles WHERE bot=? AND kind='group' AND owner IN
+                        (SELECT owner FROM social_reviews WHERE bot=? AND kind='group' AND speaker=?)""",
+                       (bot, bot, speaker))
+            db.execute("DELETE FROM social_reviews WHERE bot=? AND kind='group' AND speaker=?", (bot, speaker))
         else:
             db.execute("DELETE FROM social_memories_v3 WHERE bot=? AND kind=? AND owner=? AND speaker=?", (*scope, speaker))
+            db.execute("DELETE FROM memories WHERE bot=? AND actor=?", (bot, speaker))
+            db.execute("DELETE FROM social_profiles WHERE bot=? AND kind=? AND owner=?", scope)
+            db.execute("DELETE FROM social_reviews WHERE bot=? AND kind=? AND owner=?", scope)
+            db.execute("DELETE FROM social_budget WHERE bot=? AND kind=? AND owner=?", scope)
+            db.execute("DELETE FROM social_pending_delivery WHERE bot=? AND kind=? AND owner=?", scope)
+            if stop_outreach:
+                db.execute("DELETE FROM social_outreach_v3 WHERE bot=? AND kind=? AND owner=?", scope)
+            else:
+                db.execute("UPDATE social_outreach_v3 SET due=NULL,topic='' WHERE bot=? AND kind=? AND owner=?", scope)
 
+    @retry_write
     def remember(self, scope, speaker, tier, key, text, topic, now, expires):
         bot, kind, owner = scope
         source_scope, source_speaker = scope, speaker
@@ -118,7 +136,21 @@ class MemoryStore:
                 AND (expires IS NULL OR expires>?) ORDER BY updated DESC LIMIT 32""",
                 (bot, *tiers, kind, owner, now)).fetchall()
 
-    def contact(self, scope, now, *, consent=None, cue=None, due=None, cleared=False):
+    @retry_write
+    def import_legacy_care(self, records, now):
+        with closing(self.episodes.connect()) as db, db:
+            db.execute("BEGIN IMMEDIATE")
+            for bot, owner, enabled, due, sent, awaiting in records:
+                scope = (bot, "private", owner)
+                if not self._allowed(db, scope, owner):
+                    continue
+                db.execute("""INSERT OR IGNORE INTO social_outreach_v3
+                           (bot,kind,owner,consent,last_in,due,topic,sent,awaiting) VALUES(?,?,?,?,?,?,?,?,?)""",
+                           (*scope, 1 if enabled else -1, now, due if enabled else None, "wellbeing" if due else "",
+                            sent, int(awaiting)))
+
+    @retry_write
+    def contact(self, scope, now, *, consent=None, cue=None, due=None, cleared=False, positive=False):
         if scope[1] != "private":
             return
         with closing(self.episodes.connect()) as db, db:
@@ -127,11 +159,16 @@ class MemoryStore:
                 return
             if consent is not None:
                 db.execute("INSERT OR IGNORE INTO social_outreach_v3(bot,kind,owner) VALUES(?,?,?)", scope)
-            db.execute("""UPDATE social_outreach_v3 SET last_in=?, awaiting=CASE WHEN sent<=? THEN 0 ELSE awaiting END
-                        WHERE bot=? AND kind=? AND owner=?""", (now, now - 20, *scope))
+            db.execute("""UPDATE social_outreach_v3 SET last_in=?,
+                        positive_reply=CASE WHEN awaiting=1 AND sent<? AND ? THEN 1 ELSE positive_reply END,
+                        awaiting=CASE WHEN sent<? THEN 0 ELSE awaiting END
+                        WHERE bot=? AND kind=? AND owner=?""", (now, now, positive, now, *scope))
             if consent is not None:
-                db.execute("""UPDATE social_outreach_v3 SET consent=?, due=CASE WHEN ?<0 THEN NULL ELSE due END
-                           WHERE bot=? AND kind=? AND owner=?""", (consent, consent, *scope))
+                db.execute("""UPDATE social_outreach_v3 SET consent=?, due=CASE WHEN ?<0 THEN NULL ELSE due END,
+                           topic=CASE WHEN ?<0 THEN '' ELSE topic END
+                           WHERE bot=? AND kind=? AND owner=?""", (consent, consent, consent, *scope))
+                if consent < 0:
+                    db.execute("DELETE FROM social_pending_delivery WHERE bot=? AND kind=? AND owner=?", scope)
             if cleared and cue in TYPES:
                 db.execute("UPDATE social_outreach_v3 SET due=NULL,topic='' WHERE bot=? AND kind=? AND owner=? AND topic=?",
                            (*scope, cue))
@@ -144,26 +181,30 @@ class MemoryStore:
         with closing(self.episodes.connect()) as db:
             rows = db.execute("""SELECT q.owner,q.due,q.topic,p.warmth,q.last_in
                  FROM social_outreach_v3 q LEFT JOIN social_profiles p ON p.bot=q.bot AND p.kind=q.kind AND p.owner=q.owner
-                 WHERE q.bot=? AND q.kind='private' AND q.consent=1 AND q.awaiting=0 AND q.sent<=?
+                 WHERE q.bot=? AND q.kind='private' AND q.consent=1 AND q.awaiting=0
+                 AND q.sent<=? - CASE WHEN q.positive_reply THEN ? ELSE ? END
                  AND q.last_in<=?
                  AND ((q.due IS NOT NULL AND q.due BETWEEN ? AND ?) OR (q.due IS NULL AND p.warmth>=4 AND q.last_in BETWEEN ? AND ?))
                  ORDER BY q.due IS NULL,q.due,q.last_in LIMIT 8""",
-                 (bot, now-7*DAY, now-1800, now-2*DAY, now, now-45*DAY, now-10*DAY)).fetchall()
+                 (bot, now, 2*DAY, 7*DAY, now-1800, now-2*DAY, now, now-45*DAY, now-10*DAY)).fetchall()
         return [Outreach(bot, "private", owner, "follow_up" if due is not None else "reconnect",
                          topic if topic in TYPES else "") for owner, due, topic, _, _ in rows]
 
+    @retry_write
     def claim(self, candidate, now, day, *, reserve=True):
         bot, kind, owner = candidate.account, candidate.kind, candidate.target
         with closing(self.episodes.connect()) as db, db:
             if reserve:
                 db.execute("BEGIN IMMEDIATE")
+            if db.execute("SELECT 1 FROM social_pending_delivery WHERE bot=? AND expires>?", (bot, now)).fetchone():
+                return False
             last = db.execute("SELECT max(sent) FROM social_outreach_budget_v3 WHERE bot=?", (bot,)).fetchone()[0]
             day_used = db.execute("SELECT used FROM social_outreach_budget_v3 WHERE bot=? AND day=?", (bot,day)).fetchone()
             if (last and now-last < 3*3600) or (day_used and day_used[0] >= 2):
                 return False
-            row = db.execute("SELECT consent,last_in,due,topic,sent,awaiting FROM social_outreach_v3 WHERE bot=? AND kind=? AND owner=?",
+            row = db.execute("SELECT consent,last_in,due,topic,sent,awaiting,positive_reply FROM social_outreach_v3 WHERE bot=? AND kind=? AND owner=?",
                              (bot,kind,owner)).fetchone()
-            if row and row[4] > now-7*DAY:
+            if row and row[4] > now-(2 if kind == "private" and row[6] else 7)*DAY:
                 return False
             if kind == "private":
                 if not row or row[0] != 1 or row[5] or row[1] > now-1800:
@@ -178,15 +219,43 @@ class MemoryStore:
                         return False
             if not reserve:
                 return True
+            token = uuid4().hex
+            db.execute("INSERT OR REPLACE INTO social_pending_delivery VALUES(?,?,?,?,?,?,?)",
+                       (bot, token, now+300, kind, owner, row[2] if row else None, row[3] if row else None))
+            return token
+
+    @retry_write
+    def confirm_outreach(self, bot, token, now, day):
+        with closing(self.episodes.connect()) as db, db:
+            db.execute("BEGIN IMMEDIATE")
+            row = db.execute("""DELETE FROM social_pending_delivery WHERE bot=? AND token=?
+                               RETURNING kind,owner,due,topic""", (bot, token)).fetchone()
+            if not row:
+                return False
+            kind, owner, due, topic = row
             db.execute("""INSERT INTO social_outreach_v3(bot,kind,owner,sent,awaiting) VALUES(?,?,?,?,?)
-                       ON CONFLICT(bot,kind,owner) DO UPDATE SET due=NULL,sent=excluded.sent,awaiting=excluded.awaiting""",
-                       (bot,kind,owner,now,int(kind=="private")))
+                ON CONFLICT(bot,kind,owner) DO UPDATE SET
+                due=CASE WHEN due IS ? AND topic IS ? THEN NULL ELSE due END,
+                topic=CASE WHEN due IS ? AND topic IS ? THEN '' ELSE topic END,
+                sent=excluded.sent,awaiting=excluded.awaiting,positive_reply=0""",
+                       (bot, kind, owner, now, int(kind=="private"), due, topic, due, topic))
             db.execute("""INSERT INTO social_outreach_budget_v3 VALUES(?,?,1,?)
                      ON CONFLICT(bot,day) DO UPDATE SET used=used+1,sent=excluded.sent""",(bot,day,now))
             return True
 
+    @retry_write
+    def rollback_outreach(self, bot, token):
+        with closing(self.episodes.connect()) as db, db:
+            db.execute("DELETE FROM social_pending_delivery WHERE bot=? AND token=?", (bot, token))
+
+    def delivery_valid(self, bot, token):
+        with closing(self.episodes.connect()) as db:
+            return bool(db.execute("SELECT 1 FROM social_pending_delivery WHERE bot=? AND token=?",
+                                   (bot, token)).fetchone())
+
     def prune(self, now):
         with closing(self.episodes.connect()) as db, db:
+            db.execute("DELETE FROM social_pending_delivery WHERE expires<=?", (now,))
             db.execute("DELETE FROM social_outreach_budget_v3 WHERE sent<?",(now-30*DAY,))
             db.execute("UPDATE social_outreach_v3 SET due=NULL,topic='' WHERE due<?",(now-2*DAY,))
             return db.execute("DELETE FROM social_memories_v3 WHERE expires IS NOT NULL AND expires<=?",(now,)).rowcount

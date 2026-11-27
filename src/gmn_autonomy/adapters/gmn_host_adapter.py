@@ -1,3 +1,5 @@
+import asyncio
+
 from ..core.models import HostEvent
 from ..runtime import ActiveLearningRuntime
 
@@ -34,7 +36,13 @@ class GmnHostAdapter:
     def observe(self, event, text, answer, addressed, learn):
         request = self.event(event, text, addressed)
         if request:
-            self.runtime.social.observe(request, answer, learn=learn)
+            return self.runtime.social.observe(request, answer, learn=learn)
+        return False
+
+    async def consume(self, event, plan):
+        request = self.event(event, "", True)
+        if request:
+            await self.runtime.social.consume(request, plan)
 
     async def forget(self, event):
         request = self.event(event, "", True)
@@ -48,6 +56,14 @@ class GmnHostAdapter:
         request = self.event(event, "", True)
         if request:
             await self.runtime.set_learning(request, enabled)
+
+    async def set_outreach(self, event, enabled):
+        request = self.event(event, "", True)
+        if request:
+            await self.runtime.set_outreach(request, enabled)
+
+    async def import_legacy_care(self, records):
+        await asyncio.to_thread(self.runtime.social.memory.import_legacy_care, records, self.runtime.clock())
 
     async def outreach(self, account, allowed, deliver):
         await self.runtime.run_outreach_once(account, allowed, deliver)

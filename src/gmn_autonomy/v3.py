@@ -42,6 +42,8 @@ RECALL = re.compile(r"\b(?:remember|last time|my birthday)\b|\u8fd8\u8bb0\u5f97|
 OWN = re.compile(r"\b(?:I|my)\b|\u6211", re.I)
 FINISHED = re.compile(r"\b(?:finished|went well|passed|is over)\b|\u8003\u5b8c|\u7ed3\u675f\u4e86|\u8fc7\u4e86", re.I)
 TIME = re.compile(r"\btomorrow\b|\u660e\u5929|\u660e\u65e5", re.I)
+JOKE = re.compile(r"\b(?:lol|lmao|jk|just kidding|not really|sarcasm)\b|开玩笑|哈哈|反话|手动狗头|🙃", re.I)
+POSITIVE_REPLY = re.compile(r"\b(?:thanks|thank you|I appreciate)\b|谢谢|感谢|有心了", re.I)
 WELLBEING = re.compile(r"\bI (?:have|caught) a cold\b|\u6211(?:\u6709\u70b9|\u5f97\u4e86|\u6709\u70b9\u513f|\u597d\u50cf)?\u611f\u5192", re.I)
 GROUP_SAFE = re.compile(r"\b(?:tonight|today|we saw|we played)\b|\u521a\u624d|\u5927\u5bb6|\u6211\u4eec|\u665a\u4e0a|\u4eca\u5929", re.I)
 TOOL_INTENTS = {
@@ -66,7 +68,7 @@ def natural_tool(text):
 
 
 def stable_fact(text):
-    if re.search(r"[?\uFF1F]|\b(?:what|when|which)\b|\u4ec0\u4e48\u65f6\u5019|\u54ea\u5929", text, re.I):
+    if JOKE.search(text) or re.search(r"[?\uFF1F]|\b(?:what|when|which)\b|\u4ec0\u4e48\u65f6\u5019|\u54ea\u5929", text, re.I):
         return ""
     key = next((key for key, pattern in CORE.items() if pattern.search(text)), "")
     if key == "birthday" and not re.search(r"\d{1,2}\s*(?:[/-]|\u6708)|\b(?:January|February|March|April|May|June|July|August|September|October|November|December)\b|[\u4e00-\u5341]+\u6708", text, re.I):
@@ -98,7 +100,8 @@ async def incoming(store, event, scope, now, clean):
         tomorrow = datetime.fromtimestamp(now, LOCAL) + timedelta(days=1)
         due = tomorrow.replace(hour=18, minute=0, second=0, microsecond=0).timestamp()
     cleared = bool(cue and OWN.search(value) and FINISHED.search(value) and not TIME.search(value))
-    await asyncio.to_thread(store.contact, scope, now, consent=consent, cue=cue or None, due=due, cleared=cleared)
+    await asyncio.to_thread(store.contact, scope, now, consent=consent, cue=cue or None, due=due,
+                            cleared=cleared, positive=bool(POSITIVE_REPLY.search(value)))
     if consent == -1:
         return "outreach_off"
     if consent == 1:
@@ -165,10 +168,10 @@ def scoped_hints(rows, event):
 
 def room_candidate(social, account, group, now):
     lines = social.rooms.get((account, "group", group), ())
-    if len(lines) < 4 or not 12*60 <= now-lines[-1][0] <= 90*60 or lines[-1][0]-lines[-4][0] > 120:
+    if len(lines) < 4 or not 10*60 <= now-lines[-1][0] <= 120*60:
         return ""
     texts = tuple(text for _,text in lines)
-    if scene("", texts) not in {"banter", "busy"}:
+    if scene("", texts) in {"conflict", "help"}:
         return ""
     topic = topic_of(" ".join(texts[-4:]))
     return topic if topic in TOPICS else ""
@@ -180,11 +183,16 @@ class OutreachEngine:
         self.lock = asyncio.Lock()
         self.next_evaluation = 0
         self.rejected = {}
+        self.confirmations = {}
 
     async def tick(self, bot, allowed, deliver, clean):
         if self.lock.locked():
             return
         async with self.lock:
+            if bot in self.confirmations:
+                token, sent, day = self.confirmations[bot]
+                await asyncio.to_thread(self.store.confirm_outreach, bot, token, sent, day)
+                del self.confirmations[bot]
             now = self.clock()
             when = datetime.fromtimestamp(now, LOCAL)
             if not 9 <= when.hour < 21 or now < self.next_evaluation:
@@ -223,9 +231,26 @@ class OutreachEngine:
                 ready_time = datetime.fromtimestamp(ready_at, LOCAL)
                 current_room = candidate.kind != "group" or room_candidate(
                     self.social, candidate.account, candidate.target, ready_at) == candidate.topic
-                if (current_room and 9 <= ready_time.hour < 21 and allowed(candidate)
-                        and await asyncio.to_thread(self.store.claim, candidate, ready_at, ready_time.date().toordinal())):
-                    # A claim stays consumed even when the network result is ambiguous.
-                    if allowed(candidate) and 9 <= datetime.fromtimestamp(self.clock(), LOCAL).hour < 21:
-                        await deliver(candidate,line)
+                if current_room and 9 <= ready_time.hour < 21 and allowed(candidate):
+                    token = await asyncio.to_thread(self.store.claim, candidate, ready_at, ready_time.date().toordinal())
+                    if token:
+                        try:
+                            receipt = None
+                            valid = await asyncio.to_thread(self.store.delivery_valid, bot, token)
+                            if valid and allowed(candidate) and 9 <= datetime.fromtimestamp(self.clock(), LOCAL).hour < 21:
+                                receipt = await deliver(candidate, line)
+                        except asyncio.CancelledError:
+                            await asyncio.shield(asyncio.to_thread(self.store.rollback_outreach, bot, token))
+                            raise
+                        except Exception:
+                            await asyncio.to_thread(self.store.rollback_outreach, bot, token)
+                            raise
+                        if not isinstance(receipt, dict) or not receipt.get("message_id"):
+                            await asyncio.to_thread(self.store.rollback_outreach, bot, token)
+                            return
+                        sent = self.clock()
+                        sent_day = datetime.fromtimestamp(sent, LOCAL).date().toordinal()
+                        self.confirmations[bot] = (token, sent, sent_day)
+                        await asyncio.to_thread(self.store.confirm_outreach, bot, token, sent, sent_day)
+                        self.confirmations.pop(bot)
                 return

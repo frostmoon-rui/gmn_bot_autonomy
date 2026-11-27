@@ -34,7 +34,9 @@ publication and the manual-remote alternative.
 Schema 3 adds scoped tables and retains prior memories, profiles and reviews.
 After a quiet period the reviewer evaluates a bounded set of delivered turns.
 Learning defaults on where permitted by the host. Ordinary phrases such as
-`don't remember my messages` stop learning and clear the learned scope.
+`don't remember my messages` stop learning and clear the speaker's saved memories
+and review evidence for that conversation type. In a private chat this also
+revokes outreach and cancels pending delivery. Anonymous topics are unattributed.
 
 - `private_only` context belongs to the same account and private peer. `secret`
   notes are reserved for direct recall in that private chat and omitted from
@@ -43,12 +45,15 @@ Learning defaults on where permitted by the host. Ordinary phrases such as
   or explicit sharing permission. It stores no attribution or original wording.
 - Core facts have no expiry. Episodic entries expire after 7 to 28 days.
 
-Outreach uses a bounded model evaluation followed by a durable SQLite claim.
+Outreach uses a bounded model evaluation followed by a durable SQLite reservation.
+A confirmed message receipt consumes the budget. Failed or unacknowledged
+attempts release the reservation and can be retried after five minutes.
 Private outreach requires a natural invitation and supports follow-ups about
 upcoming exams, interviews, presentations and performances. A one-time wellbeing
 cue requires an invitation in the same message and contains no health details.
 Established relationships can qualify for reconnection. Quiet groups can receive an opener
 based on a recent neutral topic. Delivery is limited to 09:00–21:00 UTC+8, two
 messages per account per day, spaced at least three hours apart and at most one
-per destination per week. An unanswered private opener blocks another attempt.
+per destination per week, shortened to two days after a positive private reply.
+An unanswered private opener blocks another attempt.
 The host's own notification, account and group policies still apply.

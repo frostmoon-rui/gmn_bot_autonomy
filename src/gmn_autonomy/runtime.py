@@ -19,7 +19,7 @@ SENSITIVE = re.compile(
     re.I,
 )
 DEFAULT_MESSAGES = {
-    "learning_off": "I cleared your learned history here and will leave future chats out of memory.",
+    "learning_off": "I cleared your saved and learned memories for this conversation type. In private, this also turns off private check-ins.",
     "learning_on": "I can learn from our future conversations again.",
     "outreach_off": "Understood. I will stop starting private conversations with you.",
     "outreach_on": "Got it. I will keep any check-ins occasional.",
@@ -84,7 +84,6 @@ class ActiveLearningRuntime:
         if operation == "forget":
             if value:
                 return Decision("reply", self.messages["empty"])
-            await asyncio.to_thread(self.storage.forget, owner_scope)
             await self.social.forget(event)
             return Decision("reply", self.messages["forgot"])
         if operation == "recall":
@@ -96,8 +95,9 @@ class ActiveLearningRuntime:
             return Decision("reply", self.messages["empty"])
         now = self.clock()
         if operation == "remember":
-            await asyncio.to_thread(self.storage.remember, owner_scope, value, now + EXPIRES)
-            return Decision("reply", self.messages["saved"])
+            saved = await asyncio.to_thread(self.storage.remember, owner_scope, value, now + EXPIRES,
+                                            respect_permission=True)
+            return Decision("reply", self.messages["saved" if saved else "learning_off"])
         memories = await asyncio.to_thread(self.storage.recall, owner_scope, now) if event.group is None else []
         plan = await self.social.prepare(event, learn=learn)
         if plan.action == "privacy":
@@ -116,9 +116,13 @@ class ActiveLearningRuntime:
         return pruned + await asyncio.to_thread(self.social.memory.prune, now)
 
     async def set_learning(self, event, enabled):
-        await asyncio.to_thread(self.social.memory.set_learning, scope(event), event.actor, enabled)
-        if not enabled:
-            await self.social.forget(event)
+        if enabled:
+            await asyncio.to_thread(self.social.memory.set_learning, scope(event), event.actor, True)
+        else:
+            await self.social.forget(event, disable=True)
+
+    async def set_outreach(self, event, enabled):
+        await asyncio.to_thread(self.social.memory.contact, scope(event), self.clock(), consent=1 if enabled else -1)
 
     async def run_outreach_once(self, account, allowed, deliver):
         await self.outreach.tick(account, allowed, deliver, plain)
