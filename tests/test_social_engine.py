@@ -171,7 +171,7 @@ def test_direct_feedback_applies_now_and_survives_model_unavailability(tmp_path)
         cleaned = render("在【所在地区】附近可以看星星。你还想听另一个建议吗？", bubble_limit=plan.bubble_limit)
         assert cleaned.parts == ("在你附近可以看星星",)
         engine.social.observe(a, "Sure", learn=True)
-        engine.social.observe(b, "Enjoy exploring the sky", learn=True)
+        engine.social.observe(b, "Enjoy exploring the sky[SPLIT][CQ:image,file=sticker]", learn=True)
         now += 121
         await engine.social.tick()
         unavailable.assert_awaited_once()

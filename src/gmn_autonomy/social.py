@@ -156,7 +156,8 @@ class SocialEngine:
     def observe(self, event, answer, *, learn=False):
         if not learn or not event.addressed:
             return
-        incoming, outgoing = plain(event.text), plain(answer.replace("[SPLIT]", " "))
+        text_only = re.sub(r"\[CQ:(?:image|face|record|video)(?:,[^\[\]]*)?\]", "", answer)
+        incoming, outgoing = plain(event.text), plain(text_only.replace("[SPLIT]", " "))
         if not incoming or not outgoing:
             return
         key, now = (scope(event), event.actor), self.clock()
