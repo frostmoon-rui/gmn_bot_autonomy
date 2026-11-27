@@ -44,5 +44,13 @@ class GmnHostAdapter:
     async def refresh_review(self):
         await self.runtime.social.tick()
 
+    async def set_learning(self, event, enabled):
+        request = self.event(event, "", True)
+        if request:
+            await self.runtime.set_learning(request, enabled)
+
+    async def outreach(self, account, allowed, deliver):
+        await self.runtime.run_outreach_once(account, allowed, deliver)
+
     async def heartbeat(self):
         return await self.runtime.run_heartbeat_once()

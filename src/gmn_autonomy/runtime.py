@@ -9,7 +9,8 @@ from .core.models import Decision, HostEvent, READ_ONLY_TOOLS
 from .infra.llm_router import ModelCaller, LLMRouter
 from .infra.storage import EpisodeStore
 from .infra.social_storage import SocialStore
-from .social import SocialEngine
+from .social import SocialEngine, plain, scope
+from .v3 import OutreachEngine, PRIVATE_FLAG, RECALL, incoming, learn_control, natural_tool
 
 EXPIRES = 30 * 86400
 REQUEST = re.compile(r"^/?autonomy\s+(remember|forget|recall|chat|run)(?:(?:\s*[:\uFF1A]\s*|\s+)(.*))?$", re.I | re.S)
@@ -18,6 +19,10 @@ SENSITIVE = re.compile(
     re.I,
 )
 DEFAULT_MESSAGES = {
+    "learning_off": "I cleared your learned history here and will leave future chats out of memory.",
+    "learning_on": "I can learn from our future conversations again.",
+    "outreach_off": "Understood. I will stop starting private conversations with you.",
+    "outreach_on": "Got it. I will keep any check-ins occasional.",
     "private": "Use private chat for memory commands.",
     "group_privacy": "Private memories stay in the original chat. Use autonomy recall there to see your saved notes.",
     "guide": "Use autonomy chat: QUESTION or autonomy run status. Private chats also support autonomy remember: TEXT, autonomy recall, and autonomy forget.",
@@ -32,10 +37,12 @@ DEFAULT_MESSAGES = {
 class ActiveLearningRuntime:
     """Own explicit autonomy requests. The host keeps event routing and final delivery."""
 
-    def __init__(self, storage: EpisodeStore, caller: ModelCaller, *, messages=None, memory_filter=None, clock=time.time, review_caller=None, social_store=None):
+    def __init__(self, storage: EpisodeStore, caller: ModelCaller, *, messages=None, memory_filter=None, clock=time.time, review_caller=None, social_store=None, language=None):
         self.storage, self.clock = storage, clock
         self.router = LLMRouter(caller)
         self.social = SocialEngine(social_store or SocialStore(storage), LLMRouter(review_caller or caller), clock=clock)
+        self.outreach = OutreachEngine(self.social.memory, self.social, LLMRouter(review_caller or caller), clock,
+                                       language or (lambda: "English"))
         self.memory_filter = memory_filter
         self.messages = DEFAULT_MESSAGES | (messages or {})
 
@@ -45,7 +52,7 @@ class ActiveLearningRuntime:
         social_store = await asyncio.to_thread(SocialStore, storage)
         return cls(storage, caller, social_store=social_store, **options)
 
-    async def handle_incoming_event(self, event: HostEvent, *, learn=False) -> Decision | None:
+    async def handle_incoming_event(self, event: HostEvent, *, learn=True) -> Decision | None:
         if not event.addressed or event.actor == event.account:
             return None
         text = event.text.strip()
@@ -53,31 +60,45 @@ class ActiveLearningRuntime:
             return Decision("reply", self.messages["guide"])
         match = REQUEST.fullmatch(text)
         if not match:
-            return None
+            enabled = learn_control(text)
+            if enabled is not None:
+                await self.set_learning(event, enabled)
+                return Decision("reply", self.messages["learning_on" if enabled else "learning_off"])
+            key = scope(event)
+            control = await incoming(self.social.memory, event, key, self.clock(), plain) if learn else ""
+            if control:
+                return Decision("reply", self.messages[control])
+            if event.group is None and RECALL.search(text) and PRIVATE_FLAG.search(text):
+                secrets = await asyncio.to_thread(self.social.memory.recall, key, self.clock())
+                memory = next((row[1] for row in secrets if row[0] == "secret"), None)
+                if memory:
+                    return Decision("reply", memory)
+            tool = natural_tool(text)
+            return Decision("tool", tool) if tool in READ_ONLY_TOOLS else None
         operation, value = match[1].lower(), (match[2] or '').strip()
         if operation == "run":
             return Decision("tool", value) if value in READ_ONLY_TOOLS else Decision("reply", self.messages["blocked"])
         if event.group is not None and operation != "chat":
             return Decision("reply", self.messages["private"])
-        scope = event.private_scope
+        owner_scope = event.private_scope
         if operation == "forget":
             if value:
                 return Decision("reply", self.messages["empty"])
-            await asyncio.to_thread(self.storage.forget, scope)
+            await asyncio.to_thread(self.storage.forget, owner_scope)
             await self.social.forget(event)
             return Decision("reply", self.messages["forgot"])
         if operation == "recall":
             if value:
                 return Decision("reply", self.messages["empty"])
-            memories = await asyncio.to_thread(self.storage.recall, scope, self.clock())
+            memories = await asyncio.to_thread(self.storage.recall, owner_scope, self.clock())
             return Decision("reply", "\n".join(memories) if memories else self.messages["no_memories"])
         if not 0 < len(value) <= 240 or SENSITIVE.search(value) or (self.memory_filter and self.memory_filter(value)):
             return Decision("reply", self.messages["empty"])
         now = self.clock()
         if operation == "remember":
-            await asyncio.to_thread(self.storage.remember, scope, value, now + EXPIRES)
+            await asyncio.to_thread(self.storage.remember, owner_scope, value, now + EXPIRES)
             return Decision("reply", self.messages["saved"])
-        memories = await asyncio.to_thread(self.storage.recall, scope, now) if event.group is None else []
+        memories = await asyncio.to_thread(self.storage.recall, owner_scope, now) if event.group is None else []
         plan = await self.social.prepare(event, learn=learn)
         if plan.action == "privacy":
             return Decision("reply", self.messages["group_privacy"])
@@ -91,4 +112,13 @@ class ActiveLearningRuntime:
     async def run_heartbeat_once(self):
         now = self.clock()
         pruned = await asyncio.to_thread(self.storage.prune, now)
-        return pruned + await asyncio.to_thread(self.social.storage.prune, now)
+        pruned += await asyncio.to_thread(self.social.storage.prune, now)
+        return pruned + await asyncio.to_thread(self.social.memory.prune, now)
+
+    async def set_learning(self, event, enabled):
+        await asyncio.to_thread(self.social.memory.set_learning, scope(event), event.actor, enabled)
+        if not enabled:
+            await self.social.forget(event)
+
+    async def run_outreach_once(self, account, allowed, deliver):
+        await self.outreach.tick(account, allowed, deliver, plain)

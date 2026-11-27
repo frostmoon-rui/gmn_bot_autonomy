@@ -153,7 +153,7 @@ def test_existing_sqlite_memory_schema_is_preserved(tmp_path):
         engine = await ActiveLearningRuntime.open(path, AsyncMock(), clock=lambda: instant(17))
         assert (await engine.handle_incoming_event(HostEvent(1, 2, None, True, "autonomy recall"))).value == "old memory"
         with sqlite3.connect(path) as conn:
-            assert conn.execute("PRAGMA user_version").fetchone() == (2,)
+            assert conn.execute("PRAGMA user_version").fetchone() == (3,)
         conn.close()
 
     asyncio.run(case())

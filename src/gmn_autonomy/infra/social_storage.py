@@ -1,5 +1,6 @@
 """Add versioned social tables alongside existing explicit memories."""
 from contextlib import closing
+from .memory_v3 import SCHEMA as V3_SCHEMA
 
 DAY = 86400
 SCHEMA = """
@@ -28,10 +29,9 @@ class SocialStore:
     def __init__(self, store):
         self.store = store
         with closing(store.connect()) as db, db:
-            if db.execute("PRAGMA user_version").fetchone()[0] > 2:
+            if db.execute("PRAGMA user_version").fetchone()[0] > 3:
                 raise ValueError("Unsupported autonomy storage schema")
-            db.executescript(SCHEMA)
-            db.execute("PRAGMA user_version=2")
+            db.executescript("BEGIN IMMEDIATE;\n" + SCHEMA + V3_SCHEMA + "\nPRAGMA user_version=3;\nCOMMIT;")
 
     def read(self, scope):
         with closing(self.store.connect()) as db:
