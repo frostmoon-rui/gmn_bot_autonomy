@@ -29,6 +29,7 @@ class Plan:
     prompt: str
     transient: bool = False
     format_text: bool = True
+    bubble_limit: int | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -58,19 +59,28 @@ def scene(text, recent):
     return "busy" if len(recent) >= 5 else "quiet"
 
 
-def render(text, *, group=False, passive=False, phase_name="normal"):
+def render(text, *, group=False, passive=False, phase_name="normal", bubble_limit=None):
     """Prepare all bubbles before transport. Leave rich output on the host's normal path."""
     if not text or "[CQ:" in text or EXPLICIT.search(text.replace("[SPLIT]", "\n")):
         return None
     natural = re.sub(r"(?m)^\s*#{1,6}\s+", "", text.replace("[SPLIT]", "\n"))
     natural = re.sub(r"(?m)^\s*(?:[-*]\s+|\d+[.)、]\s*)", "", natural)
+    natural = re.sub(r"\u5728\u3010(?:\u6240\u5728\u5730\u533a|\u5f53\u524d\u5730\u533a)\u3011\u9644\u8fd1", "\u5728\u4f60\u9644\u8fd1", natural)
+    natural = re.sub(r"\u3010(?:\u6240\u5728\u5730\u533a|\u5f53\u524d\u5730\u533a)\u3011", "\u4f60\u90a3\u8fb9", natural)
     natural = natural.replace("**", "").replace("__", "").strip()
     for _ in range(2):
         natural = FILLER.sub("", natural, count=1).strip()
     if not natural:
         return None
     candidates = [value.strip() for value in SENTENCES.split(natural) if value.strip()]
+    if bubble_limit == 1 and len(candidates) > 1:
+        first = candidates[0]
+        if len(first) < 12 and not candidates[1].endswith(("?", "\uFF1F")):
+            first += ("" if re.search(r"[\u3400-\u9fff]", first) else " ") + candidates[1]
+        candidates = [first]
     limit = 1 if passive else 2 if group else 4
+    if bubble_limit is not None:
+        limit = min(limit, bubble_limit)
     target = 32 if re.search(r"[\u3400-\u9fff]", natural) else 85
     bubbles = []
     for value in candidates:

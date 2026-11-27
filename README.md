@@ -42,3 +42,7 @@ The background reviewer sees only a bounded set of delivered turns after a pause
 It persists structured evidence, communication preferences and eligible private
 episodes with expiry and relevance scoring. Group context never receives private
 profiles, notes or review evidence. Runtime errors fall back through the host bridge.
+
+As of 0.2.1, explicit length feedback applies immediately and is persisted
+after idle review even if the reviewer is unavailable. Group requests for
+private chat records receive a fixed privacy response.

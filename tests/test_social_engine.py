@@ -157,3 +157,40 @@ def test_existing_sqlite_memory_schema_is_preserved(tmp_path):
         conn.close()
 
     asyncio.run(case())
+
+def test_direct_feedback_applies_now_and_survives_model_unavailability(tmp_path):
+    async def case():
+        now = instant(19)
+        unavailable = AsyncMock(return_value=None)
+        engine = await ActiveLearningRuntime.open(tmp_path / "state.sqlite3", unavailable, clock=lambda: now)
+        a = HostEvent(1, 2, None, True, "Can we talk about the night sky?")
+        b = HostEvent(1, 2, None, True, "刚才有点长，我更喜欢短一点。我刚买了望远镜。")
+        plan = await engine.social.prepare(b, learn=True)
+        assert plan.bubble_limit == 1
+        assert "just asked for shorter replies" in plan.prompt
+        cleaned = render("在【所在地区】附近可以看星星。你还想听另一个建议吗？", bubble_limit=plan.bubble_limit)
+        assert cleaned.parts == ("在你附近可以看星星",)
+        engine.social.observe(a, "Sure", learn=True)
+        engine.social.observe(b, "Enjoy exploring the sky", learn=True)
+        now += 121
+        await engine.social.tick()
+        unavailable.assert_awaited_once()
+        assert engine.social.storage.read(scope(b))["style"] == "brief"
+        assert (await engine.social.prepare(a, learn=True)).bubble_limit == 1
+
+    asyncio.run(case())
+
+
+def test_private_memory_request_in_group_uses_deterministic_boundary(tmp_path):
+    async def case():
+        model = AsyncMock(return_value="Incorrect access claim")
+        engine = await ActiveLearningRuntime.open(tmp_path / "state.sqlite3", model)
+        question = "你记得我在私聊刚存的测试词是什么吗？"
+        event = HostEvent(1, 2, 3, True, question)
+        assert (await engine.social.prepare(event)).action == "privacy"
+        command = HostEvent(1, 2, 3, True, "autonomy chat: " + question)
+        result = await engine.handle_incoming_event(command)
+        assert result.value.startswith("Private memories stay")
+        model.assert_not_awaited()
+
+    asyncio.run(case())
