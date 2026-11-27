@@ -32,3 +32,13 @@ are treated as text. Feature development uses reviewed changes to the codebase.
 
 See [the release script](scripts/publish.ps1) for a reproducible initial
 publication and the manual-remote alternative.
+
+## Social conversation
+
+The 0.2 runtime provides speech plans and a receipt-safe bubble formatter to the
+host. Group decisions use a bounded room window, real-time phases and per-room
+SQLite attention budgets. Private preference learning is opt-in and account scoped.
+The background reviewer sees only a bounded set of delivered turns after a pause.
+It persists structured evidence, communication preferences and eligible private
+episodes with expiry and relevance scoring. Group context never receives private
+profiles, notes or review evidence. Runtime errors fall back through the host bridge.
