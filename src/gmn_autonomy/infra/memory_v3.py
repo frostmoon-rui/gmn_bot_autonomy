@@ -3,6 +3,7 @@ from contextlib import closing
 from dataclasses import dataclass
 from uuid import uuid4
 
+from .desires import forget_actor
 from .storage import retry_write
 
 DAY = 86400
@@ -61,6 +62,7 @@ class MemoryStore:
     @retry_write
     def set_learning(self, scope, speaker, enabled):
         with closing(self.episodes.connect()) as db, db:
+            db.execute("BEGIN IMMEDIATE")
             db.execute("INSERT OR REPLACE INTO social_permissions_v3 VALUES(?,?,?,?,?)", (*self._permission_scope(scope), speaker, int(enabled)))
             if not enabled:
                 self._delete(db, scope, speaker, stop_outreach=True)
@@ -68,11 +70,14 @@ class MemoryStore:
     @retry_write
     def forget(self, scope, speaker):
         with closing(self.episodes.connect()) as db, db:
+            db.execute("BEGIN IMMEDIATE")
             self._delete(db, scope, speaker)
 
     @staticmethod
     def _delete(db, scope, speaker, *, stop_outreach=False):
         bot, kind, owner = scope
+        if db.execute("SELECT 1 FROM sqlite_master WHERE name='autonomy_desires'").fetchone():
+            forget_actor(db, bot, speaker)
         if kind == "group":
             db.execute("DELETE FROM social_memories_v3 WHERE bot=? AND kind='group' AND speaker=?", (bot, speaker))
             db.execute("""DELETE FROM social_profiles WHERE bot=? AND kind='group' AND owner IN

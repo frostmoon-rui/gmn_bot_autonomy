@@ -314,3 +314,286 @@ def test_jokes_do_not_consume_core_memory_slots():
                  "我的生日是3月3日，开玩笑的", "我最喜欢下雨了哈哈"):
         assert not stable_fact(line)
     assert stable_fact("My birthday is March 4") == "birthday"
+
+
+def test_earlier_turn_stable_fact_survives_final_turn_episode(tmp_path):
+    async def case():
+        now = BASE
+        review = AsyncMock(return_value=json.dumps({
+            "style": "keep",
+            "room": "keep",
+            "ai_tone": False,
+            "episode": "I am excited about my telescope",
+            "topic": "astronomy",
+            "emotion": "positive",
+            "importance": 2,
+        }))
+        runtime = await ActiveLearningRuntime.open(tmp_path / "facts.sqlite3", review, clock=lambda: now)
+        first = request("My birthday is March 3")
+        second = request("Thanks, I am excited about my telescope")
+        runtime.social.observe(first, "Spring birthday, got it", learn=True)
+        runtime.social.observe(second, "Clear skies tonight", learn=True)
+        now += 121
+        await runtime.social.tick()
+        review.assert_awaited_once()
+        rows = runtime.social.memory.recall(scope(first), now)
+        texts = {text: (tier, expires) for tier, text, _, _, expires in rows}
+        assert texts["My birthday is March 3"] == ("private_only", None)
+        assert texts["I am excited about my telescope"] == ("private_only", now - 121 + 21 * DAY)
+        assert runtime.social.memory.recall(scope(first), now + 30 * DAY) == [
+            ("private_only", "My birthday is March 3", "", now - 121, None)
+        ]
+
+    asyncio.run(case())
+
+def test_group_review_keeps_earlier_confidential_turn_out_of_memory(tmp_path):
+    async def case():
+        now = BASE
+        earlier = "Between us, today we saw a telescope"
+        review = AsyncMock(return_value=json.dumps({"episode": earlier, "importance": 3}))
+        runtime = await ActiveLearningRuntime.open(tmp_path / "group.sqlite3", review, clock=lambda: now)
+        first = request(earlier, group=20)
+        last = request("Today we saw a telescope", group=20)
+        runtime.social.observe(first, "Understood", learn=True)
+        runtime.social.observe(last, "Nice sky", learn=True)
+        now += 121
+        await runtime.social.tick()
+        review.assert_not_awaited()
+        assert runtime.social.memory.recall(scope(first), now) == []
+
+    asyncio.run(case())
+
+def test_earlier_episode_does_not_replace_a_later_stable_fact(tmp_path):
+    async def case():
+        now = BASE
+        episode = "I am excited about my telescope"
+        fact = "My birthday is March 3"
+        review = AsyncMock(return_value=json.dumps({"episode": episode, "importance": 2}))
+        runtime = await ActiveLearningRuntime.open(tmp_path / "earlier.sqlite3", review, clock=lambda: now)
+        first = request(episode)
+        runtime.social.observe(first, "Clear skies tonight", learn=True)
+        runtime.social.observe(request(fact), "A spring birthday", learn=True)
+        now += 121
+        await runtime.social.tick()
+        review.assert_awaited_once()
+        memories = {text: (tier, expires) for tier, text, _, _, expires in runtime.social.memory.recall(scope(first), now)}
+        assert memories == {"I am excited about my telescope": ("private_only", BASE + 21 * DAY),
+                            "My birthday is March 3": ("private_only", None)}
+
+    asyncio.run(case())
+
+
+def test_matching_excerpt_cannot_replace_the_stable_fact(tmp_path):
+    async def case():
+        now = BASE
+        excerpt = "I am excited about my telescope"
+        statement = f"{excerpt}. My birthday is March 3"
+        review = AsyncMock(return_value=json.dumps({"episode": excerpt}))
+        runtime = await ActiveLearningRuntime.open(tmp_path / "same-turn.sqlite3", review, clock=lambda: now)
+        event = request(statement)
+        runtime.social.observe(event, "A spring birthday", learn=True)
+        now += 121
+        await runtime.social.tick()
+        review.assert_awaited_once()
+        assert [(tier, text, expires) for tier, text, _, _, expires in
+                runtime.social.memory.recall(scope(event), BASE + 30 * DAY)] == [("private_only", "My birthday is March 3", None)]
+
+    asyncio.run(case())
+
+
+def test_group_review_keeps_the_excerpt_on_its_source_turn(tmp_path):
+    async def case():
+        now = BASE
+        earlier = "Today we saw a telescope"
+        review = AsyncMock(return_value=json.dumps({"episode": earlier}))
+        runtime = await ActiveLearningRuntime.open(tmp_path / "group-excerpt.sqlite3", review, clock=lambda: now)
+        first = request(earlier, group=20)
+        runtime.social.observe(first, "Nice sky", learn=True)
+        runtime.social.observe(request("Today we saw another telescope", group=20), "Nice again", learn=True)
+        now += 121
+        await runtime.social.tick()
+        review.assert_awaited_once()
+        rows = runtime.social.memory.recall(scope(first), BASE + 121)
+        assert [(tier, text) for tier, text, _, _, _ in rows if tier != "public"] == [("group_only", earlier)]
+
+    asyncio.run(case())
+
+
+@pytest.mark.parametrize(("fact", "expected"), [
+    ("My birthday is June 17", "My birthday is June 17"),
+    ("I promise to bring the spare cable", "I promise to bring the spare cable"),
+    ("我的生日是6月17日", "我的生日是6月17日"),
+    ("我承诺带备用电线", "我承诺带备用电线"),
+])
+def test_long_private_turn_extracts_fact_before_the_review_limit(tmp_path, fact, expected):
+    async def case():
+        now = BASE
+        review = AsyncMock(return_value=json.dumps({"episode": "I enjoyed the walk"}))
+        runtime = await ActiveLearningRuntime.open(tmp_path / "long.sqlite3", review, clock=lambda: now)
+        earlier = request("I enjoyed the walk")
+        runtime.social.observe(earlier, "Glad to hear", learn=True)
+        text = "I walked past the old park. " * 20 + fact + "。 I will see you later."
+        runtime.social.observe(request(text), "Understood", learn=True)
+        now += 121
+        await runtime.social.tick()
+        review.assert_awaited_once()
+        assert [(tier, text) for tier, text, _, _, expires in
+                runtime.social.memory.recall(scope(earlier), now + 30 * DAY) if expires is None] == [
+                    ("private_only", expected)
+                ]
+
+    asyncio.run(case())
+
+
+def test_long_confidential_private_turn_saves_secret_fact_without_review(tmp_path):
+    async def case():
+        now = BASE
+        review = AsyncMock(return_value="{}")
+        runtime = await ActiveLearningRuntime.open(tmp_path / "secret-long.sqlite3", review, clock=lambda: now)
+        within = "Between us, My birthday is March 3. " + "I walked past the old park. " * 10
+        after = "Between us, " + "I walked past the old park. " * 10 + "I promise to bring the spare cable."
+        first = request(within)
+        assert runtime.social.observe(first, "Understood", learn=True)
+        now += 121
+        await runtime.social.tick()
+        assert runtime.social.observe(request(after), "Got it", learn=True)
+        now += 121
+        await runtime.social.tick()
+        review.assert_not_awaited()
+        rows = runtime.social.memory.recall(scope(first), now + 30 * DAY)
+        assert {(tier, text, expires) for tier, text, _, _, expires in rows} == {
+            ("secret", "My birthday is March 3", None),
+            ("secret", "I promise to bring the spare cable", None),
+        }
+
+    asyncio.run(case())
+
+
+def test_incomplete_statement_before_full_fact_still_extracts_fact(tmp_path):
+    async def case():
+        now = BASE
+        review = AsyncMock(return_value="{}")
+        runtime = await ActiveLearningRuntime.open(tmp_path / "multi-fact.sqlite3", review, clock=lambda: now)
+        short = request("My birthday is coming up! My birthday is March 3.")
+        long_text = "My birthday is coming up! " + "I walked past the old park. " * 10 + "My birthday is March 3."
+        assert runtime.social.observe(short, "Got it", learn=True)
+        now += 121
+        await runtime.social.tick()
+        assert [row[:2] for row in runtime.social.memory.recall(scope(short), now + 30 * DAY)] == [
+            ("private_only", "My birthday is March 3")
+        ]
+        assert runtime.social.observe(request(long_text), "Got it", learn=True)
+        now += 121
+        await runtime.social.tick()
+        assert [row[:2] for row in runtime.social.memory.recall(scope(short), now + 30 * DAY)] == [
+            ("private_only", "My birthday is March 3")
+        ]
+
+    asyncio.run(case())
+
+
+def test_confidential_session_preserves_earlier_fact_and_avoids_midword_cut(tmp_path):
+    async def case():
+        now = BASE
+        review = AsyncMock(return_value="{}")
+        runtime = await ActiveLearningRuntime.open(tmp_path / "mixed-secret.sqlite3", review, clock=lambda: now)
+        earlier = request("My birthday is March 3")
+        long_secret = ("Between us, I walked all the way up the dark hill behind the station tonight "
+                       "carrying the heavy tripod and the new eyepiece.")
+        assert runtime.social.observe(earlier, "Spring birthday", learn=True)
+        assert runtime.social.observe(request(long_secret), "Understood", learn=True)
+        now += 121
+        await runtime.social.tick()
+        review.assert_not_awaited()
+        rows = runtime.social.memory.recall(scope(earlier), now)
+        secrets = [text for tier, text, _, _, expires in rows if tier == "secret"]
+        assert len(secrets) == 1
+        assert secrets[0].endswith("the new") and secrets[0] in long_secret
+        assert [text for tier, text, _, _, expires in rows
+                if tier == "private_only" and expires is None] == ["My birthday is March 3"]
+
+    asyncio.run(case())
+
+
+def test_long_confidential_joke_or_question_is_not_promoted_to_secret_fact(tmp_path):
+    async def case():
+        now = BASE
+        review = AsyncMock(return_value="{}")
+        runtime = await ActiveLearningRuntime.open(tmp_path / "late-joke.sqlite3", review, clock=lambda: now)
+        padding = "I walked past the old park. " * 10
+        for suffix in ("jk", "?"):
+            text = "Between us, My birthday is March 3. " + padding + suffix
+            assert not runtime.social.observe(request(text), "Understood", learn=True)
+        now += 121
+        await runtime.social.tick()
+        review.assert_not_awaited()
+        assert runtime.social.memory.recall(scope(request("hi")), now) == []
+
+    asyncio.run(case())
+
+
+def test_late_private_flag_preserves_secret_fact_and_episode(tmp_path):
+    async def case():
+        now = BASE
+        review = AsyncMock(return_value="{}")
+        runtime = await ActiveLearningRuntime.open(tmp_path / "late-flag.sqlite3", review, clock=lambda: now)
+        padding = "The old park was quiet. " * 11
+        fact_turn = request("My birthday is March 3. " + padding + "Between us.")
+        episode_turn = request(padding + "Between us, I have a new telescope.")
+        group_turn = request(padding + "Between us, today we saw a telescope.", group=20)
+        assert runtime.social.observe(fact_turn, "Got it", learn=True)
+        assert runtime.social.observe(episode_turn, "Nice", learn=True)
+        assert runtime.social.observe(group_turn, "Understood", learn=True)
+        now += 121
+        await runtime.social.tick()
+        now += 121
+        await runtime.social.tick()
+        review.assert_not_awaited()
+        rows = runtime.social.memory.recall(scope(fact_turn), now)
+        assert {(tier, text, expires) for tier, text, _, _, expires in rows} == {
+            ("secret", "My birthday is March 3", None),
+            ("secret", "Between us, I have a new telescope.", now - 242 + 7 * DAY),
+        }
+        assert runtime.social.memory.recall(scope(group_turn), now) == []
+
+    asyncio.run(case())
+
+
+def test_confidential_episode_handles_late_own_and_unbroken_text():
+    from gmn_autonomy.social import _confidential_episode
+
+    late_own = "Between us, " + "x" * 105 + " I walked home tonight"
+    assert _confidential_episode(late_own) == "I walked home tonight"
+    unbroken = "Between us, I" + "x" * 130
+    assert _confidential_episode(unbroken) == ""
+
+
+def test_forget_and_social_prune_retry_on_write_lock(tmp_path):
+    async def case():
+        now = BASE
+        path = tmp_path / "lock-forget.sqlite3"
+        runtime = await ActiveLearningRuntime.open(path, AsyncMock(), clock=lambda: now)
+        await runtime.handle_incoming_event(request("autonomy remember: keep note"))
+        connect = runtime.storage.connect
+
+        def immediate_connect():
+            db = connect()
+            db.execute("PRAGMA busy_timeout=0")
+            return db
+
+        for op in (
+            lambda: runtime.social.memory.forget((1, "private", 2), 2),
+            lambda: runtime.social.storage.prune(now),
+        ):
+            blocker = sqlite3.connect(path)
+            try:
+                blocker.execute("BEGIN IMMEDIATE")
+                with patch.object(runtime.storage, "connect", side_effect=immediate_connect), \
+                        patch("gmn_autonomy.infra.storage.sleep", side_effect=lambda _: blocker.rollback()) as waited:
+                    op()
+                    waited.assert_called_once()
+            finally:
+                blocker.close()
+        assert runtime.storage.recall((1, 2), now) == []
+
+    asyncio.run(case())

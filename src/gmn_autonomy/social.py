@@ -7,15 +7,20 @@ import re
 import sqlite3
 
 from .core.conversation import HELP, LOCAL, Plan, SERIOUS, STYLE, phase, scene
+from .infra.desires import SOURCES, TOPICS
 from .infra.social_storage import PROFILE, SocialStore
 from .infra.storage import lock_error
 from .infra.memory_v3 import MemoryStore
-from .v3 import PRIVATE_FLAG, SHARE, retain, scoped_hints, stable_fact
+from .v3 import OWN, PRIVATE_FLAG, SHARE, fact_excerpt, retain, scoped_hints, stable_fact
 
 REVIEW = """Review a finished conversation between a known bot and the same speaker. JSON only:
 {"style":"brief|balanced|detailed|keep","room":"normal|warm|quiet|keep","ai_tone":false,
  "episode":"", "topic":"", "emotion":"neutral|positive|concern", "importance":0,
- "mood_shift":"eased|more_concerned|unclear"}.
+ "mood_shift":"eased|more_concerned|unclear", "desire":null}.
+Optional desire is {"topic":"memory_precision|conversational_tone|group_timing|tool_dispatch|conversation_continuity",
+"source":"friction|curiosity|social"}. Use null unless you recognize a concrete reason to improve.
+Friction is a shortcoming in your own reply. Curiosity is a capability you would genuinely want.
+Social is feedback you agree with. Use only the listed codes, never include a quote or identity.
 AI tone means canned service openings, redundant lists or a scripted conclusion.
 Assess turn-taking and emotion changes from actual words; silence alone is ambiguous.
 Use keep if evidence is weak. Never infer identity, health, age or human relationships.
@@ -62,9 +67,41 @@ def plain(value, limit=240):
     return " ".join(value.split())[:limit]
 
 
+def _confidential_episode(text):
+    if len(text) <= 120:
+        return text
+    points = [0, *(match.end() for match in re.finditer(r"[。！？；;\n]|[.!?](?=\s|$)", text))]
+    if points[-1] != len(text):
+        points.append(len(text))
+    for start, end in zip(points, points[1:]):
+        clause = text[start:end].strip().rstrip(";；").strip()
+        if len(clause) <= 120 and OWN.search(clause):
+            return clause
+    own = OWN.search(text)
+    if not own:
+        return ""
+
+    def window_start(pos):
+        floor = max(0, pos - 40)
+        boundary = re.search(r"[，,、：:\s](?=\S)", text[floor:pos + 1])
+        return floor + boundary.end() if boundary else pos
+
+    anchored = window_start(own.start())
+    start = anchored if own.end() > 120 else 0
+    for candidate_start in (start,) if start == anchored else (start, anchored):
+        window = text[candidate_start:candidate_start + 120]
+        if len(text) <= candidate_start + 120:
+            return window.strip()
+        cut = max((match.start() for match in re.finditer(r"[，,、：:\s]", window)), default=0)
+        if cut and OWN.search(window[:cut]) and window[own.end() - candidate_start:cut].strip():
+            return window[:cut].rstrip()
+    return ""
+
+
 class SocialEngine:
-    def __init__(self, storage: SocialStore, review_router, *, clock, zone=LOCAL, idle=120):
+    def __init__(self, storage: SocialStore, review_router, *, clock, zone=LOCAL, idle=120, owner=0):
         self.storage, self.review_router, self.clock, self.zone, self.idle = storage, review_router, clock, zone, idle
+        self.owner = owner
         self.memory = MemoryStore(storage.store)
         self.sessions = OrderedDict()
         self.rooms = OrderedDict()
@@ -159,7 +196,32 @@ class SocialEngine:
         if not learn or not event.addressed:
             return False
         text_only = re.sub(r"\[CQ:(?:image|face|record|video)(?:,[^\[\]]*)?\]", "", answer)
-        incoming, outgoing = plain(event.text), plain(text_only.replace("[SPLIT]", " "))
+        source = event.text
+        incoming, outgoing = plain(source), plain(text_only.replace("[SPLIT]", " "))
+        if incoming and len(source) > 240:
+            flag = PRIVATE_FLAG.search(source)
+            fact = stable_fact(source) if event.group is None else ""
+            if fact:
+                exact = fact_excerpt(source, fact)
+                if not exact or len(exact) > 120 or stable_fact(exact) != fact:
+                    return False
+                exact_plain = plain(exact)
+                if not exact_plain:
+                    return False
+                if not flag:
+                    incoming = exact_plain
+                elif not PRIVATE_FLAG.search(incoming) or exact_plain not in incoming:
+                    incoming = plain(f"{flag.group(0)}; {exact_plain}")
+            else:
+                if flag and not PRIVATE_FLAG.search(incoming):
+                    start = max((m.end() for m in re.finditer(r"[。！？；;\n]|[.!?](?=\s|$)", source[:flag.start()])),
+                                default=0)
+                    flagged = plain(source[start:], 120)
+                    if not PRIVATE_FLAG.search(flagged):
+                        flagged = plain(source[flag.start():], 120)
+                    incoming = plain(f"{flagged}; {incoming}")
+                if event.group is None and stable_fact(incoming):
+                    return False
         if not incoming or not outgoing:
             return False
         key, now = (scope(event), event.actor), self.clock()
@@ -217,7 +279,10 @@ class SocialEngine:
             if key[1] == "private":
                 for text, _ in turns:
                     if PRIVATE_FLAG.search(text):
-                        await retain(self.memory, key, speaker, [(text, "")], now, {"episode": text[:120]}, plain)
+                        await retain(self.memory, key, speaker, [(text, "")], now,
+                                     {"episode": _confidential_episode(text)}, plain)
+                    elif OWN.search(text) and stable_fact(text):
+                        await retain(self.memory, key, speaker, [(text, "")], now, {}, plain)
             return
         for text, answer in turns:
             await retain(self.memory, key, speaker, [(text, answer)], now, parsed, plain)
@@ -242,7 +307,16 @@ class SocialEngine:
                 change = proposed
         engagement = "space_requested" if delta < 0 else "acknowledged" if delta > 0 else "unknown"
         evidence = (len(turns), int(parsed.get("ai_tone") is True), engagement, change)
-        await asyncio.to_thread(self.storage.save_review, key, now, delta, style, room, evidence, speaker=speaker)
+        signal = parsed.get("desire")
+        desire = None
+        if isinstance(signal, dict):
+            topic, source = signal.get("topic"), signal.get("source")
+            if isinstance(topic, str) and topic in TOPICS and source in SOURCES:
+                desire = (topic, source)
+        if desire is None and parsed.get("ai_tone") is True:
+            desire = ("conversational_tone", "friction")
+        await asyncio.to_thread(self.storage.save_review, key, now, delta, style, room, evidence,
+                                speaker=speaker, desire=desire, owner=self.owner)
 
     async def forget(self, event, *, disable=False):
         key = scope(event)

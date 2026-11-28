@@ -37,10 +37,10 @@ DEFAULT_MESSAGES = {
 class ActiveLearningRuntime:
     """Own explicit autonomy requests. The host keeps event routing and final delivery."""
 
-    def __init__(self, storage: EpisodeStore, caller: ModelCaller, *, messages=None, memory_filter=None, clock=time.time, review_caller=None, social_store=None, language=None):
+    def __init__(self, storage: EpisodeStore, caller: ModelCaller, *, messages=None, memory_filter=None, clock=time.time, review_caller=None, social_store=None, language=None, owner=0):
         self.storage, self.clock = storage, clock
         self.router = LLMRouter(caller)
-        self.social = SocialEngine(social_store or SocialStore(storage), LLMRouter(review_caller or caller), clock=clock)
+        self.social = SocialEngine(social_store or SocialStore(storage), LLMRouter(review_caller or caller), clock=clock, owner=owner)
         self.outreach = OutreachEngine(self.social.memory, self.social, LLMRouter(review_caller or caller), clock,
                                        language or (lambda: "English"))
         self.memory_filter = memory_filter

@@ -76,6 +76,18 @@ def stable_fact(text):
     return key
 
 
+def fact_excerpt(text, fact):
+    """Find the fact-bearing clause before applying the memory length limit."""
+    first = ""
+    for match in CORE[fact].finditer(text):
+        clause = re.split(r"[。！？；;\n]|[.!?](?=\s|$)", text[match.start():], maxsplit=1)[0].strip()
+        if not first:
+            first = clause
+        if len(clause) <= 120 and stable_fact(clause) == fact:
+            return clause
+    return first
+
+
 def learn_control(text):
     line = text.strip().rstrip("?!。？！.! ")
     if LEARN_OFF.fullmatch(line):
@@ -122,9 +134,15 @@ async def retain(store, scope, speaker, turns, now, model, clean):
     if kind == "group" and (confidential or not topic or not GROUP_SAFE.search(last)):
         return
     fact = stable_fact(last) if kind == "private" and OWN.search(last) else ""
-    value = clean(model.get("episode"), 120)
-    if fact and not value:
-        value = clean(last, 120)
+    if fact:
+        excerpt = fact_excerpt(last, fact)
+        # Never replace an existing permanent value with an incomplete statement.
+        if len(excerpt) > 120 or stable_fact(excerpt) != fact:
+            return
+        value = clean(excerpt, 120)
+        topic = topic_of(excerpt)
+    else:
+        value = clean(model.get("episode"), 120)
     if not value or value not in last:
         return
     if kind == "private" and not OWN.search(value):
