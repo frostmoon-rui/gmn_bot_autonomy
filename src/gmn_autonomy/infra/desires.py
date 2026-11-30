@@ -16,6 +16,15 @@ TOPICS = {
     "group_timing": "Improve timing and turn-taking in group conversations",
     "tool_dispatch": "Recognize when a built-in tool would help",
     "conversation_continuity": "Follow a topic naturally across multiple turns",
+    "music_matching": "Find the right recording, artist or version when someone requests a song",
+    "media_handling": "Read, convert or deliver requested media more reliably",
+    "link_resolution": "Open and resolve shared links or quoted cards to the intended content",
+    "source_checking": "Check current information against a trusted source before answering",
+    "tool_recovery": "Recover from unavailable tools with a different useful way to finish the task",
+    "reminder_handling": "Understand and manage reminders and follow-ups in natural conversation",
+    "clarification": "Resolve the missing detail in an ambiguous request without making the person repeat everything",
+    "workflow_reuse": "Combine built-in tools to complete a repeated multi-step task",
+    "task_completion": "Track long-running tasks and report the final result after confirmed completion",
 }
 SOURCES = ("friction", "curiosity", "social")
 OUTCOME_SOURCE = "outcome"
@@ -219,9 +228,9 @@ class DesireStore:
             db.execute("BEGIN IMMEDIATE")
             record(db, (bot, "internal", 0), 0, 0, now, topic, "friction")
 
-    def ranked(self, bot, now):
+    def ranked(self, bot, now, *, limit=5):
         with closing(self.store.connect()) as db:
-            return ranked(db, bot, now)
+            return ranked(db, bot, now, limit=limit)
 
     @retry_write
     def outcome(self, bot, topic, now, result):
@@ -232,7 +241,7 @@ class DesireStore:
             record_outcome(db, bot, topic, now, result)
 
 
-def ranked(db, bot, now):
+def ranked(db, bot, now, *, limit=5):
     recent = db.execute(
         """SELECT topic,source,tier,COUNT(*) FROM autonomy_desires
            WHERE bot=? AND source!=? AND day>=? GROUP BY topic,source,tier""",
@@ -254,4 +263,4 @@ def ranked(db, bot, now):
         entry["score"] += WEIGHTS[tier] * count
     for topic, entry in records.items():
         entry["score"] = round(entry["score"] - penalties.get(topic, 0), 2)
-    return sorted(records.values(), key=lambda x: (-x["score"], x["key"]))[:5]
+    return sorted(records.values(), key=lambda x: (-x["score"], x["key"]))[:limit]

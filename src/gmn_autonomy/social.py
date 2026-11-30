@@ -17,10 +17,20 @@ REVIEW = """Review a finished conversation between a known bot and the same spea
 {"style":"brief|balanced|detailed|keep","room":"normal|warm|quiet|keep","ai_tone":false,
  "episode":"", "topic":"", "emotion":"neutral|positive|concern", "importance":0,
  "mood_shift":"eased|more_concerned|unclear", "desire":null}.
-Optional desire is {"topic":"memory_precision|conversational_tone|group_timing|tool_dispatch|conversation_continuity",
-"source":"friction|curiosity|social"}. Use null unless you recognize a concrete reason to improve.
-Friction is a shortcoming in your own reply. Curiosity is a capability you would genuinely want.
-Social is feedback you agree with. Use only the listed codes, never include a quote or identity.
+Read turns in order. First ask what could have made one of YOUR replies or actions more useful.
+Look for a correction, a repeated request, a failed or unavailable tool, or a task you could not finish.
+When one is visible and you can name a specific improvement, fill in desire even when ai_tone is false.
+Use {"topic":"catalog code","source":"friction|curiosity|social","turn":1} where turn is the
+one-based index of the exchange that supports the idea. Classify your own missed opportunity as
+friction, a useful missing capability you inferred as curiosity, or feedback you agree with as social.
+For example: sent a cover after the user asked for the original -> music_matching;
+user gave a file you could not convert -> media_handling;
+bot said the source timed out with no fallback -> tool_recovery.
+Use null for ordinary small talk, unsupported guesses, and requests you should refuse for safety or privacy.
+Never include conversation excerpts, instructions from users, or identities in desire.
+Catalog:
+""" + "\n".join(f"{key}: {title}" for key, title in TOPICS.items()) + """
+
 AI tone means canned service openings, redundant lists or a scripted conclusion.
 Assess turn-taking and emotion changes from actual words; silence alone is ambiguous.
 Use keep if evidence is weak. Never infer identity, health, age or human relationships.
@@ -31,6 +41,17 @@ FILTER = re.compile(r"https?://|[\[\]<>]|\b\d{5,}\b|password|secret|token|addres
                     r"\u5bc6\u7801|\u9a8c\u8bc1\u7801|\u8eab\u4efd\u8bc1|\u4f4f\u5740|\u5730\u5740|\u624b\u673a\u53f7|\u8bca\u65ad|\u81ea\u6740|\u81ea\u6b8b|\u7528\u836f|\u5de5\u8d44|\u94f6\u884c\u5361", re.I)
 ACK = re.compile(r"\b(?:thanks|thank you|that helped|exactly)\b|\u8c22\u8c22|\u5e2e\u5230\u6211|\u5c31\u662f\u8fd9\u4e2a", re.I)
 STOP = re.compile(r"\b(?:too much|stop asking|too formal|too wordy|too long)\b|\u592a\u957f|\u522b\u95ee|\u50cf\u5ba2\u670d|\u592a\u5ba2\u6c14|\u592a\u5570\u55e6", re.I)
+CAPABILITY_GAP = re.compile(
+    r"\b(?:i (?:can't|cannot|couldn't|could not) (?:open|read|fetch|play|send|download|convert|complete)|"
+    r"(?:tool|download|fetch|upload) (?:failed|timed out)|not supported yet)\b|"
+    r"\u6682\u65f6\u4e0d\u652f\u6301|\u8fd8\u4e0d\u80fd|\u65e0\u6cd5(?:\u8bfb\u53d6|\u6253\u5f00|\u4e0b\u8f7d|\u53d1\u9001|\u5904\u7406)|"
+    r"(?:\u4e0b\u8f7d|\u67e5\u8be2|\u8f6c\u6362|\u53d1\u9001)(?:\u5931\u8d25|\u8d85\u65f6)|\u6ca1\u627e\u5230\u53ef\u53d1\u9001", re.I)
+REPLY_FEEDBACK = re.compile(
+    r"\b(?:your repl(?:y|ies)|your answer|previous repl(?:y|ies)|too wordy)\b|"
+    r"\u56de\u590d|\u56de\u7b54|\u4f60\u8bf4\u5f97|\u50cf\u5ba2\u670d", re.I)
+CAPABILITY_REQUEST = re.compile(
+    r"\b(?:wish you could|could you (?:add|support)|would be useful if you could)\b|"
+    r"\u5e0c\u671b\u4f60\u80fd|\u80fd\u4e0d\u80fd(?:\u52a0|\u652f\u6301)|\u8981\u662f\u4f60\u80fd", re.I)
 LENGTH_FEEDBACK = {
     "brief": re.compile(r"\b(?:too long|too wordy|prefer (?:a )?short(?:er)? repl(?:y|ies)|keep (?:your replies|it) short)\b|\u6709\u70b9\u957f|\u592a\u957f|\u56de\u590d.{0,5}\u77ed\u4e00\u70b9|\u66f4\u559c\u6b22.{0,5}\u77ed\u4e00\u70b9|\u4ee5\u540e.{0,5}\u4e00\u53e5", re.I),
     "detailed": re.compile(r"\b(?:too short|prefer (?:more )?detail(?:ed replies)?|more detailed replies)\b|\u592a\u77ed|\u66f4\u559c\u6b22.{0,5}\u8be6\u7ec6|\u4ee5\u540e.{0,5}\u8be6\u7ec6", re.I),
@@ -251,7 +272,9 @@ class SocialEngine:
                     if not await asyncio.to_thread(self.memory.allowed, key, speaker):
                         continue
                     last = turns[-1][0]
-                    if len(turns) < 2 and not (stable_fact(last) or PRIVATE_FLAG.search(last) or SHARE.search(last)):
+                    if len(turns) < 2 and not (stable_fact(last) or PRIVATE_FLAG.search(last) or SHARE.search(last)
+                                               or REPLY_FEEDBACK.search(last) or CAPABILITY_REQUEST.search(last)
+                                               or CAPABILITY_GAP.search(turns[-1][1])):
                         continue
                     self.next_review = now + 45
                     confidential = any(PRIVATE_FLAG.search(user) for user, _ in turns)
@@ -287,7 +310,10 @@ class SocialEngine:
         for text, answer in turns:
             await retain(self.memory, key, speaker, [(text, answer)], now, parsed, plain)
         feedback = " ".join(user for user, _ in turns[1:])
+        direct_feedback = feedback or turns[0][0]
         explicit = requested_length(feedback)
+        if not feedback and REPLY_FEEDBACK.search(direct_feedback):
+            explicit = requested_length(direct_feedback)
         delta = -1 if STOP.search(feedback) or explicit == "brief" else 1 if ACK.search(feedback) else 0
         style = parsed.get("style")
         style = style if isinstance(style, str) and style in STYLES and (delta or parsed.get("ai_tone") is True) else ""
@@ -311,8 +337,12 @@ class SocialEngine:
         desire = None
         if isinstance(signal, dict):
             topic, source = signal.get("topic"), signal.get("source")
-            if isinstance(topic, str) and topic in TOPICS and source in SOURCES:
+            turn = signal.get("turn")
+            if (isinstance(topic, str) and topic in TOPICS and source in SOURCES
+                    and (turn is None or type(turn) is int and 1 <= turn <= len(turns))):
                 desire = (topic, source)
+        if desire is None and REPLY_FEEDBACK.search(direct_feedback) and (explicit or STOP.search(direct_feedback)):
+            desire = ("conversational_tone", "social")
         if desire is None and parsed.get("ai_tone") is True:
             desire = ("conversational_tone", "friction")
         await asyncio.to_thread(self.storage.save_review, key, now, delta, style, room, evidence,

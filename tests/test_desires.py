@@ -239,3 +239,50 @@ def test_desire_key_failed_or_short_write_leaves_no_final_key(tmp_path, monkeypa
     assert calls
     assert not key_path.exists()
     assert _leftover_temps(tmp_path) == []
+
+
+def test_single_turn_capability_gap_records_specific_self_discovered_idea(tmp_path):
+    async def case():
+        now = 2_000_000
+        calls = []
+
+        async def review(_instruction, payload):
+            calls.append(json.loads(payload))
+            return json.dumps({"desire": {"topic": "media_handling", "source": "curiosity",
+                                           "turn": 1, "detail": "text must not enter the desire pool"}})
+
+        path = tmp_path / "autonomy.sqlite3"
+        runtime = await ActiveLearningRuntime.open(path, review, clock=lambda: now)
+        event = HostEvent(1, 8, 42, True, "Can you turn this clip into an audio file?")
+        assert runtime.social.observe(event, "I can't convert that clip yet.", learn=True)
+        now += 121
+        await runtime.social.tick()
+        assert len(calls) == 1
+        pool = runtime.social.storage.desires.ranked(1, now, limit=None)
+        assert [entry["key"] for entry in pool] == ["media_handling"]
+        assert pool[0]["signals"] == [{"source": "curiosity", "relationship": "self", "count": 1, "weight": 2.0}]
+        assert "text must not enter" not in repr(pool)
+        with closing(sqlite3.connect(path)) as db:
+            assert db.execute("select actor from autonomy_desires").fetchone() == ("",)
+        runtime.social.storage.desires.outcome(1, "media_handling", now, "released")
+        assert not runtime.social.storage.desires.ranked(1, now)
+
+    asyncio.run(case())
+
+
+def test_explicit_reply_feedback_is_saved_even_when_model_omits_idea(tmp_path):
+    async def case():
+        now = 2_000_000
+        async def review(_instruction, _payload):
+            return '{"desire":null}'
+
+        runtime = await ActiveLearningRuntime.open(tmp_path / "autonomy.sqlite3", review, clock=lambda: now)
+        event = HostEvent(1, 8, None, True, "Your reply was too long.")
+        assert runtime.social.observe(event, "Got it, I'll keep it brief.", learn=True)
+        now += 121
+        await runtime.social.tick()
+        pool = runtime.social.storage.desires.ranked(1, now)
+        assert [entry["key"] for entry in pool] == ["conversational_tone"]
+        assert pool[0]["signals"][0]["source"] == "social"
+
+    asyncio.run(case())
