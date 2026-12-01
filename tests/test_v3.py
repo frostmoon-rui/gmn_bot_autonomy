@@ -314,6 +314,10 @@ def test_jokes_do_not_consume_core_memory_slots():
                  "我的生日是3月3日，开玩笑的", "我最喜欢下雨了哈哈"):
         assert not stable_fact(line)
     assert stable_fact("My birthday is March 4") == "birthday"
+    assert stable_fact("I promise to visit my brother on Sunday") == "commitment"
+    assert stable_fact("I really love my sister's cooking") == "preference"
+    assert stable_fact("我承诺带我的朋友去看展") == "commitment"
+    assert stable_fact("My brother and I went hiking") == "relation"
 
 
 def test_earlier_turn_stable_fact_survives_final_turn_episode(tmp_path):
@@ -424,6 +428,7 @@ def test_group_review_keeps_the_excerpt_on_its_source_turn(tmp_path):
     ("I promise to bring the spare cable", "I promise to bring the spare cable"),
     ("我的生日是6月17日", "我的生日是6月17日"),
     ("我承诺带备用电线", "我承诺带备用电线"),
+    ("I promise to visit my brother on Sunday", "I promise to visit my brother on Sunday"),
 ])
 def test_long_private_turn_extracts_fact_before_the_review_limit(tmp_path, fact, expected):
     async def case():

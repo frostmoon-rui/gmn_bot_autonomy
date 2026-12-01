@@ -70,7 +70,14 @@ def natural_tool(text):
 def stable_fact(text):
     if JOKE.search(text) or re.search(r"[?\uFF1F]|\b(?:what|when|which)\b|\u4ec0\u4e48\u65f6\u5019|\u54ea\u5929", text, re.I):
         return ""
-    key = next((key for key, pattern in CORE.items() if pattern.search(text)), "")
+    matches = [
+        (match.start(), index, key)
+        for index, (key, pattern) in enumerate(CORE.items())
+        if (match := pattern.search(text))
+    ]
+    if not matches:
+        return ""
+    _, _, key = min(matches)
     if key == "birthday" and not re.search(r"\d{1,2}\s*(?:[/-]|\u6708)|\b(?:January|February|March|April|May|June|July|August|September|October|November|December)\b|[\u4e00-\u5341]+\u6708", text, re.I):
         return ""
     return key
