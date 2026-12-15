@@ -1,22 +1,11 @@
 """Automated regression tests for proactive voice outreach and emotional warmth cues."""
-import asyncio
 import random
 import unittest
 
 from gmn_autonomy import v3
 
 
-def should_send_outreach_voice(text, *, rng=None, rate=0.45):
-    clean = (text or "").strip()
-    if not clean or len(clean) > 120 or "http" in clean.lower() or "[CQ:" in clean:
-        return False
-    effective = max(0.0, min(1.0, float(rate)))
-    if effective <= 0.0:
-        return False
-    if effective >= 1.0:
-        return True
-    picker = rng.random if rng is not None else random.random
-    return picker() < effective
+from gmn_autonomy.voice import emotion, prosody, reserve, should_send_outreach_voice
 
 
 class VoiceOutreachRegressionTests(unittest.TestCase):
@@ -42,29 +31,19 @@ class VoiceOutreachRegressionTests(unittest.TestCase):
         self.assertGreater(hits, 380)
         self.assertLess(hits, 520)
 
-    def test_voice_delivery_and_text_fallback_contract(self):
-        delivered = []
+    def test_shared_budget(self):
+        state = {}
+        self.assertTrue(reserve(state, "group", 2, "Hooray!", clock=lambda: 0))
+        self.assertFalse(reserve(state, "group", "2", "Hello", outreach=True, clock=lambda: 179))
+        self.assertTrue(reserve(state, "group", 2, "Hello", outreach=True, clock=lambda: 180))
+        self.assertFalse(reserve(state, "group", 2, "Hooray!", clock=lambda: 181))
+        self.assertTrue(reserve(state, "private", 2, "Oh wow", clock=lambda: 181))
+        self.assertTrue(reserve(state, "private", 2, "Oh wow", clock=lambda: 241))
 
-        async def run_case(synth_result):
-            delivered.clear()
-
-            async def deliver(payload):
-                delivered.append(payload)
-                return True
-
-            text = "Hey, are you taking a break?"
-            if should_send_outreach_voice(text, rate=1.0):
-                if synth_result is not None:
-                    await deliver(f"[CQ:record,file=file:///{synth_result}]")
-                    return
-            await deliver(text)
-
-        asyncio.run(run_case("voice_sample.mp3"))
-        self.assertEqual(delivered, ["[CQ:record,file=file:///voice_sample.mp3]"])
-
-        asyncio.run(run_case(None))
-        self.assertEqual(delivered, ["Hey, are you taking a break?"])
-
-
-if __name__ == "__main__":
-    unittest.main()
+    def test_reactions(self):
+        for text in ["Take your time, hooray", "Normal", "Hooray 123456", "Hooray @user"]:
+            self.assertFalse(reserve({}, "private", 1, text))
+        self.assertFalse(reserve({}, "private", 1, "Hooray!", request="text only"))
+        self.assertEqual(emotion("Enough already"), "heated")
+        self.assertEqual(prosody("heated"), ("+23%", "+9Hz", "+6%"))
+        self.assertEqual(emotion("Wow", {"joy": "Wow"}), "joy")
