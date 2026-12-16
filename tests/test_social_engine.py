@@ -46,8 +46,13 @@ def test_scene_and_budget_are_room_scoped_and_do_not_block_direct_replies(tmp_pa
         assert (await engine.social.prepare(room, ("urgent help",), passive=True)).action == "silence"
         plan = await engine.social.prepare(room, (), passive=True)
         assert plan.action == "ack"
-        assert (await engine.social.prepare(room, (), passive=True)).action == "ack"
         await engine.social.consume(room, plan)
+        assert (await engine.social.prepare(room, (), passive=True)).action == "ack"
+        engine.social.review_router.complete = AsyncMock(return_value='{"interject": false}')
+        assert (await engine.social.prepare(room, (), passive=True)).action == "silence"
+        engine.social.review_router.complete = AsyncMock(return_value='{"interject": true}')
+        for _ in range(31):
+            await engine.social.consume(room, plan)
         assert (await engine.social.prepare(room, (), passive=True)).action == "silence"
         assert (await engine.social.prepare(other, (), passive=True)).action == "ack"
         direct = await engine.social.prepare(room)
