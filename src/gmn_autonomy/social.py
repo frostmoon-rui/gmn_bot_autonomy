@@ -132,6 +132,7 @@ class SocialEngine:
         self.rooms = OrderedDict()
         self.review_lock = asyncio.Lock()
         self.next_review = 0
+        self.passive_decider = None
         self.inflight = None
         self.review_revoked = False
 
@@ -167,17 +168,29 @@ class SocialEngine:
             daily_total_limit = 32 + profile["warmth"] * 2
             if not await asyncio.to_thread(self.storage.peek, key, day, now, daily_total_limit, 0):
                 return Plan("silence", mood, phase_name, "")
-            decision_payload = json.dumps(
-                {"mood": mood, "recent": list(window or recent)[-4:], "text": plain(event.text, 160)},
-                ensure_ascii=False,
-            )
-            try:
-                raw_decision = await self.review_router.complete(PASSIVE_DECISION, decision_payload)
-                parsed_decision = json.loads(raw_decision or "")
-                if isinstance(parsed_decision, dict) and parsed_decision.get("interject") is False:
+            if self.passive_decider is not None:
+                # Share the scene classification without forwarding bystanders' messages.
+                if not learn or event.addressed:
                     return Plan("silence", mood, phase_name, "")
-            except Exception:
-                pass
+                try:
+                    allowed = await self.passive_decider(json.dumps(
+                        {"mood": mood, "text": plain(event.text, 160)}, ensure_ascii=False))
+                except Exception:
+                    allowed = False
+                if allowed is not True:
+                    return Plan("silence", mood, phase_name, "")
+            else:
+                decision_payload = json.dumps(
+                    {"mood": mood, "recent": list(window or recent)[-4:], "text": plain(event.text, 160)},
+                    ensure_ascii=False,
+                )
+                try:
+                    raw_decision = await self.review_router.complete(PASSIVE_DECISION, decision_payload)
+                    parsed_decision = json.loads(raw_decision or "")
+                    if isinstance(parsed_decision, dict) and parsed_decision.get("interject") is False:
+                        return Plan("silence", mood, phase_name, "")
+                except Exception:
+                    pass
             if mood in {"banter", "busy"}:
                 action = "ack"
         enough = True
