@@ -32,6 +32,7 @@ class Plan:
     bubble_limit: int | None = None
     budgeted: bool = False
     restrained: bool = False
+    warmth: int = 0
 
 
 @dataclass(frozen=True, slots=True)

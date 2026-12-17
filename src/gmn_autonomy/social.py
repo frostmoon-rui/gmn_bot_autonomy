@@ -177,7 +177,7 @@ class SocialEngine:
                 return Plan("silence", mood, phase_name, "")
             if self.passive_decider is not None:
                 # Share the scene classification without forwarding bystanders' messages.
-                if not learn or event.addressed:
+                if not learn or event.addressed or not plain(event.text, 160):
                     return Plan("silence", mood, phase_name, "")
                 try:
                     allowed = await self.passive_decider(json.dumps(
@@ -244,7 +244,7 @@ class SocialEngine:
         return Plan(action, mood, phase_name, "\n".join(hints), bool(memories),
                     not (SERIOUS.search(event.text) or HELP.search(event.text)), 1 if brief else None,
                     budgeted=passive or (not group and enough),
-                    restrained=cue in SUBDUED or cue == "irony" or mood == "conflict" or phase_name == "do_not_disturb")
+                    warmth=profile["warmth"], restrained=cue in SUBDUED or cue == "irony" or mood == "conflict" or phase_name == "do_not_disturb")
 
     async def consume(self, event, plan):
         if plan.budgeted:
