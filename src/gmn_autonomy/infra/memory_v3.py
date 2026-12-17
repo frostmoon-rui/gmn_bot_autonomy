@@ -155,7 +155,7 @@ class MemoryStore:
                             sent, int(awaiting)))
 
     @retry_write
-    def contact(self, scope, now, *, consent=None, cue=None, due=None, cleared=False, positive=False):
+    def contact(self, scope, now, *, consent=None, cue=None, due=None, cleared=False, positive=False, cancel_due=False):
         if scope[1] != "private":
             return
         with closing(self.episodes.connect()) as db, db:
@@ -174,6 +174,10 @@ class MemoryStore:
                            WHERE bot=? AND kind=? AND owner=?""", (consent, consent, consent, *scope))
                 if consent < 0:
                     db.execute("DELETE FROM social_pending_delivery WHERE bot=? AND kind=? AND owner=?", scope)
+            if cancel_due:
+                db.execute("UPDATE social_outreach_v3 SET due=NULL,topic='' WHERE bot=? AND kind=? AND owner=?", scope)
+                db.execute("DELETE FROM social_pending_delivery WHERE bot=? AND kind=? AND owner=?", scope)
+                return
             if cleared and cue in TYPES:
                 db.execute("UPDATE social_outreach_v3 SET due=NULL,topic='' WHERE bot=? AND kind=? AND owner=? AND topic=?",
                            (*scope, cue))
