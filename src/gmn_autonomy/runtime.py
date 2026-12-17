@@ -6,6 +6,7 @@ import time
 
 from .core.conversation import STYLE
 from .core.models import Decision, HostEvent, READ_ONLY_TOOLS
+from .core.roles import COGNITIVE_ROLES
 from .infra.llm_router import ModelCaller, LLMRouter
 from .infra.storage import EpisodeStore
 from .infra.social_storage import SocialStore
@@ -37,12 +38,38 @@ DEFAULT_MESSAGES = {
 class ActiveLearningRuntime:
     """Own explicit autonomy requests. The host keeps event routing and final delivery."""
 
-    def __init__(self, storage: EpisodeStore, caller: ModelCaller, *, messages=None, memory_filter=None, clock=time.time, review_caller=None, social_store=None, language=None, owner=0):
+    def __init__(self, storage: EpisodeStore, caller: ModelCaller, *, messages=None, memory_filter=None, clock=time.time,
+                 review_caller=None, decision_caller=None, neon_caller=None, transcribe_caller=None, image_caller=None,
+                 tts_caller=None, social_store=None, language=None, owner=0):
         self.storage, self.clock = storage, clock
+        self.roles = COGNITIVE_ROLES
         self.router = LLMRouter(caller)
-        self.social = SocialEngine(social_store or SocialStore(storage), LLMRouter(review_caller or caller), clock=clock, owner=owner)
-        self.outreach = OutreachEngine(self.social.memory, self.social, LLMRouter(review_caller or caller), clock,
-                                       language or (lambda: "English"))
+        self.decision_router = LLMRouter(decision_caller or review_caller or caller)
+        self.neon_router = LLMRouter(neon_caller or review_caller or caller)
+        self.social = SocialEngine(
+            social_store or SocialStore(storage),
+            self.neon_router,
+            clock=clock,
+            owner=owner,
+            decision_router=self.decision_router,
+        )
+        self.outreach = OutreachEngine(
+            self.social.memory,
+            self.social,
+            self.router if decision_caller else self.decision_router,
+            clock,
+            language or (lambda: "English"),
+            gate=self.decision_router if decision_caller else None,
+        )
+        self.capabilities = {
+            "decision_1": self.decision_router,
+            "hydrogen": self.router,
+            "neon": self.neon_router,
+            "transcribe": transcribe_caller,
+            "nano_banana": image_caller,
+            "edge_tts": tts_caller,
+            "sqlite": self.storage,
+        }
         self.memory_filter = memory_filter
         self.messages = DEFAULT_MESSAGES | (messages or {})
 

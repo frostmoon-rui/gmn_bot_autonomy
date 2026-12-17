@@ -35,7 +35,7 @@ def test_natural_bubbles_preserve_meaning_and_rich_output():
 def test_scene_and_budget_are_room_scoped_and_do_not_block_direct_replies(tmp_path):
     async def case():
         now = instant(19)
-        engine = await ActiveLearningRuntime.open(tmp_path / "autonomy.sqlite3", AsyncMock(), clock=lambda: now)
+        engine = await ActiveLearningRuntime.open(tmp_path / "autonomy.sqlite3", AsyncMock(return_value='{"interject":true}'), clock=lambda: now)
         room = HostEvent(1, 2, 7, False, "great, another meeting again 🙃")
         other = HostEvent(1, 2, 8, False, room.text)
         assert phase(instant(3)) == "do_not_disturb"
@@ -48,16 +48,16 @@ def test_scene_and_budget_are_room_scoped_and_do_not_block_direct_replies(tmp_pa
         assert plan.action == "ack"
         await engine.social.consume(room, plan)
         assert (await engine.social.prepare(room, (), passive=True)).action == "ack"
-        engine.social.review_router.complete = AsyncMock(return_value='{"interject": false}')
+        engine.social.decision_router.complete = AsyncMock(return_value='{"interject": false}')
         assert (await engine.social.prepare(room, (), passive=True)).action == "silence"
-        engine.social.review_router.complete = AsyncMock(return_value='{"interject": true}')
+        engine.social.decision_router.complete = AsyncMock(return_value='{"interject": true}')
         engine.social.passive_decider = AsyncMock(return_value=False)
         denied = await engine.social.prepare(room, (), passive=True)
         assert denied.action == "silence"
         engine.social.passive_decider.assert_not_awaited()
         assert (await engine.social.prepare(room, ("unrelated",), passive=True, learn=True)).action == "silence"
         assert "unrelated" not in engine.social.passive_decider.call_args.args[0]
-        engine.social.review_router.complete.assert_not_awaited()
+        engine.social.decision_router.complete.assert_not_awaited()
         engine.social.passive_decider.return_value = True
         assert (await engine.social.prepare(room, (), passive=True, learn=True)).action == "ack"
         engine.social.passive_decider = None

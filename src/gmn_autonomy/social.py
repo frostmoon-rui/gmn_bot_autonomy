@@ -125,8 +125,9 @@ def _confidential_episode(text):
 
 
 class SocialEngine:
-    def __init__(self, storage: SocialStore, review_router, *, clock, zone=LOCAL, idle=120, owner=0):
+    def __init__(self, storage: SocialStore, review_router, *, clock, zone=LOCAL, idle=120, owner=0, decision_router=None):
         self.storage, self.review_router, self.clock, self.zone, self.idle = storage, review_router, clock, zone, idle
+        self.decision_router = decision_router or review_router
         self.owner = owner
         self.memory = MemoryStore(storage.store)
         self.sessions = OrderedDict()
@@ -192,12 +193,12 @@ class SocialEngine:
                     ensure_ascii=False,
                 )
                 try:
-                    raw_decision = await self.review_router.complete(PASSIVE_DECISION, decision_payload)
+                    raw_decision = await self.decision_router.complete(PASSIVE_DECISION, decision_payload)
                     parsed_decision = json.loads(raw_decision or "")
-                    if isinstance(parsed_decision, dict) and parsed_decision.get("interject") is False:
+                    if not isinstance(parsed_decision, dict) or parsed_decision.get("interject") is not True:
                         return Plan("silence", mood, phase_name, "")
                 except Exception:
-                    pass
+                    return Plan("silence", mood, phase_name, "")
             if mood in {"banter", "busy"}:
                 action = "ack"
         enough = True
