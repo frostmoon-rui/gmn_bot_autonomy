@@ -1,4 +1,4 @@
-"""Tests for the 7-role cognitive division in gmn_bot_autonomy."""
+"""Tests for the 8-role cognitive division in gmn_bot_autonomy."""
 import asyncio
 from datetime import datetime
 import json
@@ -10,7 +10,7 @@ from gmn_autonomy.core.models import HostEvent
 from gmn_autonomy.core.roles import COGNITIVE_ROLES
 
 
-def test_cognitive_roles_registry_matches_seven_role_division():
+def test_cognitive_roles_registry_matches_eight_role_division():
     assert set(COGNITIVE_ROLES.keys()) == {
         "decision_1",
         "hydrogen",
@@ -18,7 +18,7 @@ def test_cognitive_roles_registry_matches_seven_role_division():
         "transcribe",
         "nano_banana",
         "edge_tts",
-        "sqlite",
+        "sqlite", "vision",
     }
     assert COGNITIVE_ROLES["decision_1"].model == "Decision 1"
     assert COGNITIVE_ROLES["hydrogen"].model == "Hydrogen"
@@ -46,14 +46,15 @@ def test_runtime_routes_decision_1_hydrogen_and_neon_separately(tmp_path):
             neon_caller=neon_caller,
             transcribe_caller=transcribe_fn,
             image_caller=image_fn,
-            tts_caller=tts_fn,
+            tts_caller=tts_fn, vision_caller=image_fn,
             clock=lambda: now,
         )
 
-        # Capabilities expose all 7 roles
+        # Capabilities expose all 8 roles
         assert runtime.capabilities["transcribe"] is transcribe_fn
         assert runtime.capabilities["nano_banana"] is image_fn
         assert runtime.capabilities["edge_tts"] is tts_fn
+        assert runtime.capabilities["vision"] is image_fn
         assert runtime.capabilities["sqlite"] is runtime.storage
 
         # 1. Decision 1 handles passive group interjection judgment

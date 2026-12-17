@@ -12,6 +12,13 @@ class CognitiveRole:
 
 
 COGNITIVE_ROLES: dict[str, CognitiveRole] = {
+    "vision": CognitiveRole(
+        key="vision",
+        model="Hydrogen",
+        role="visual_perception",
+        responsibilities=("image_questions", "text_recognition", "visual_verification"),
+        modality="image_in",
+    ),
     "decision_1": CognitiveRole(
         key="decision_1",
         model="Decision 1",
