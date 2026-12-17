@@ -31,6 +31,7 @@ class Plan:
     format_text: bool = True
     bubble_limit: int | None = None
     budgeted: bool = False
+    restrained: bool = False
 
 
 @dataclass(frozen=True, slots=True)
