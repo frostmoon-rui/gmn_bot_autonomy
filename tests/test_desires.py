@@ -286,3 +286,37 @@ def test_explicit_reply_feedback_is_saved_even_when_model_omits_idea(tmp_path):
         assert pool[0]["signals"][0]["source"] == "social"
 
     asyncio.run(case())
+
+
+def test_group_failure_survives_missing_review_and_correction_gets_reviewed(tmp_path):
+    async def case():
+        now = 2_000_000
+        calls = []
+
+        async def review(_, payload):
+            calls.append(payload)
+            return None
+
+        runtime = await ActiveLearningRuntime.open(tmp_path / "db", review, clock=lambda: now)
+        for question, answer in [
+            ("Hello there", "Hi"),
+            ("You misunderstood the question", "Let me check"),
+            ("Get the report", "Download failed"),
+            ("Try again", "Download failed"),
+        ]:
+            assert runtime.social.observe(HostEvent(1, 8, 42, True, question), answer, learn=True)
+            now += 121
+            await runtime.social.tick()
+        assert len(calls) == 2  # Two empty responses open the model circuit.
+        assert "misunderstood" in calls[0]
+        pool = runtime.social.storage.desires.ranked(1, now)
+        assert [(row["key"], row["score"]) for row in pool] == [("tool_recovery", 2.0)]
+
+    asyncio.run(case())
+
+
+def test_no_invented_operational_failure():
+    from gmn_autonomy.social import local_gap
+    for answer in ("If download failed, retry", "Download failed but it now works",
+                   "I cannot download it without permission", "Sure"):
+        assert local_gap([("Download failed", answer)]) is None
