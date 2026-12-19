@@ -604,20 +604,18 @@ def test_forget_and_social_prune_retry_on_write_lock(tmp_path):
     asyncio.run(case())
 
 
-def test_night_skips_model_and_keeps_due_for_morning(tmp_path):
+def test_outreach_evaluates_and_sends_without_time_window(tmp_path):
     async def case():
         now = BASE
         evaluate = AsyncMock(return_value='{"send":true,"text":"How did the exam go?"}')
         send = AsyncMock(return_value={"message_id": 7})
-        runtime = await ActiveLearningRuntime.open(tmp_path / "quiet.db", evaluate, clock=lambda: now)
+        runtime = await ActiveLearningRuntime.open(tmp_path / "any_hour.db", evaluate, clock=lambda: now)
         await runtime.handle_incoming_event(request("You can message me first. I have an exam tomorrow"))
+        # Overnight hour (no 9:00-21:00 restriction allowed)
         now += 29 * 3600
         assert runtime.social.memory.candidates(1, now)
         await runtime.run_outreach_once(1, lambda _: True, send)
-        evaluate.assert_not_awaited()
-        send.assert_not_awaited()
-        now += 12 * 3600
-        await runtime.run_outreach_once(1, lambda _: True, send)
+        evaluate.assert_awaited_once()
         send.assert_awaited_once()
     asyncio.run(case())
 

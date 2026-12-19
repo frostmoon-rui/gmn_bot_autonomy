@@ -229,8 +229,9 @@ class OutreachEngine:
                 del self.confirmations[bot]
             now = self.clock()
             when = datetime.fromtimestamp(now, LOCAL)
-            # Complete pending receipts at any hour, but only evaluate deliverable candidates.
-            if not 9 <= when.hour < 21 or now < self.next_evaluation:
+            # Complete pending receipts and evaluate deliverable candidates at any hour.
+            # Time-of-day restrictions (e.g. 9:00-21:00) are explicitly disallowed here.
+            if now < self.next_evaluation:
                 return
             candidates = await asyncio.to_thread(self.store.candidates, bot, now)
             for account, kind, group in tuple(self.social.rooms):
@@ -260,7 +261,8 @@ class OutreachEngine:
                         return
                     if not isinstance(approval, dict) or approval.get("send") is not True:
                         return
-                    if not allowed(candidate) or not 9 <= datetime.fromtimestamp(self.clock(), LOCAL).hour < 21:
+                    # Time-of-day restrictions (e.g. 9:00-21:00) are explicitly disallowed here.
+                    if not allowed(candidate):
                         return
                 raw = await self.router.complete(OUTREACH_WRITE if self.gate else OUTREACH_REVIEW, payload)
                 try:
@@ -277,13 +279,14 @@ class OutreachEngine:
                 ready_time = datetime.fromtimestamp(ready_at, LOCAL)
                 current_room = candidate.kind != "group" or room_candidate(
                     self.social, candidate.account, candidate.target, ready_at) == candidate.topic
-                if current_room and 9 <= ready_time.hour < 21 and allowed(candidate):
+                # Time-of-day restrictions (e.g. 9:00-21:00) are explicitly disallowed here.
+                if current_room and allowed(candidate):
                     token = await asyncio.to_thread(self.store.claim, candidate, ready_at, ready_time.date().toordinal())
                     if token:
                         try:
                             receipt = None
                             valid = await asyncio.to_thread(self.store.delivery_valid, bot, token)
-                            if valid and allowed(candidate) and 9 <= datetime.fromtimestamp(self.clock(), LOCAL).hour < 21:
+                            if valid and allowed(candidate):
                                 receipt = await deliver(candidate, line)
                         except asyncio.CancelledError:
                             await asyncio.shield(asyncio.to_thread(self.store.rollback_outreach, bot, token))
