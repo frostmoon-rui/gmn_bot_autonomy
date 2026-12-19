@@ -1,12 +1,24 @@
 """Scoped memories and a durable queue for consented social outreach."""
 from contextlib import closing
 from dataclasses import dataclass
+from datetime import datetime, timedelta, timezone
 from uuid import uuid4
 
 from .desires import forget_actor
 from .storage import retry_write
 
 DAY = 86400
+BEIJING = timezone(timedelta(hours=8))
+OUTCOME_TABLE_SQL = """CREATE TABLE IF NOT EXISTS social_outreach_outcomes(
+ bot INTEGER NOT NULL, day TEXT NOT NULL, event TEXT NOT NULL,
+ kind TEXT NOT NULL, owner INTEGER NOT NULL, at REAL NOT NULL)"""
+OUTCOME_INDEX_SQL = "CREATE INDEX IF NOT EXISTS v3_outcome_day ON social_outreach_outcomes(bot,day,event)"
+OUTCOME_SCHEMA = OUTCOME_TABLE_SQL + ";\n" + OUTCOME_INDEX_SQL + ";\n"
+
+
+def _ensure_outcomes(db):
+    db.execute(OUTCOME_TABLE_SQL)
+    db.execute(OUTCOME_INDEX_SQL)
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS social_memories_v3(
  bot INTEGER NOT NULL, kind TEXT NOT NULL, owner INTEGER NOT NULL, speaker INTEGER NOT NULL,
@@ -28,7 +40,7 @@ CREATE TABLE IF NOT EXISTS social_outreach_budget_v3(
 CREATE TABLE IF NOT EXISTS social_pending_delivery(
  bot INTEGER PRIMARY KEY, token TEXT NOT NULL, expires REAL NOT NULL,
  kind TEXT NOT NULL, owner INTEGER NOT NULL, due REAL, topic TEXT);
-"""
+""" + OUTCOME_SCHEMA
 TOPICS = frozenset({"astronomy", "cats", "music", "games", "books", "cooking", "plants", "weather"})
 TYPES = frozenset({"exam", "interview", "presentation", "performance", "wellbeing"})
 
@@ -164,6 +176,17 @@ class MemoryStore:
                 return
             if consent is not None:
                 db.execute("INSERT OR IGNORE INTO social_outreach_v3(bot,kind,owner) VALUES(?,?,?)", scope)
+            _ensure_outcomes(db)
+            prev = db.execute("SELECT awaiting, sent FROM social_outreach_v3 WHERE bot=? AND kind=? AND owner=?",
+                              scope).fetchone()
+            day_iso = datetime.fromtimestamp(now, BEIJING).strftime("%Y-%m-%d")
+            if prev and prev[0] == 1 and prev[1] < now:
+                outcome_event = "stopped" if (consent is not None and consent < 0) else ("positive" if positive else "replied")
+                db.execute("INSERT INTO social_outreach_outcomes VALUES(?,?,?,?,?,?)",
+                           (scope[0], day_iso, outcome_event, scope[1], scope[2], now))
+            elif consent is not None and consent < 0:
+                db.execute("INSERT INTO social_outreach_outcomes VALUES(?,?,?,?,?,?)",
+                           (scope[0], day_iso, "stopped", scope[1], scope[2], now))
             db.execute("""UPDATE social_outreach_v3 SET last_in=?,
                         positive_reply=CASE WHEN awaiting=1 AND sent<? AND ? THEN 1 ELSE positive_reply END,
                         awaiting=CASE WHEN sent<? THEN 0 ELSE awaiting END
@@ -250,12 +273,38 @@ class MemoryStore:
                        (bot, kind, owner, now, int(kind=="private"), due, topic, due, topic))
             db.execute("""INSERT INTO social_outreach_budget_v3 VALUES(?,?,1,?)
                      ON CONFLICT(bot,day) DO UPDATE SET used=used+1,sent=excluded.sent""",(bot,day,now))
+            _ensure_outcomes(db)
+            day_iso = datetime.fromtimestamp(now, BEIJING).strftime("%Y-%m-%d")
+            db.execute("INSERT INTO social_outreach_outcomes VALUES(?,?,?,?,?,?)",
+                       (bot, day_iso, "sent", kind, owner, now))
             return True
 
     @retry_write
-    def rollback_outreach(self, bot, token):
+    def rollback_outreach(self, bot, token, now=None):
         with closing(self.episodes.connect()) as db, db:
-            db.execute("DELETE FROM social_pending_delivery WHERE bot=? AND token=?", (bot, token))
+            row = db.execute("DELETE FROM social_pending_delivery WHERE bot=? AND token=? RETURNING kind,owner",
+                             (bot, token)).fetchone()
+            if row and now is not None:
+                _ensure_outcomes(db)
+                day_iso = datetime.fromtimestamp(now, BEIJING).strftime("%Y-%m-%d")
+                db.execute("INSERT INTO social_outreach_outcomes VALUES(?,?,?,?,?,?)",
+                           (bot, day_iso, "rolled_back", row[0], row[1], now))
+
+    def outcome_summary(self, bot, day_iso):
+        counts = {"sent": 0, "replied": 0, "positive": 0, "stopped": 0, "rolled_back": 0}
+        with closing(self.episodes.connect()) as db:
+            exists = db.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='social_outreach_outcomes'"
+            ).fetchone()
+            if not exists:
+                return counts
+            for event, total in db.execute(
+                "SELECT event, COUNT(*) FROM social_outreach_outcomes WHERE bot=? AND day=? GROUP BY event",
+                (bot, day_iso),
+            ).fetchall():
+                if event in counts:
+                    counts[event] = int(total)
+        return counts
 
     def delivery_valid(self, bot, token):
         with closing(self.episodes.connect()) as db:

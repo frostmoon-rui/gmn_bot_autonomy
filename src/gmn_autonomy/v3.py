@@ -289,13 +289,13 @@ class OutreachEngine:
                             if valid and allowed(candidate):
                                 receipt = await deliver(candidate, line)
                         except asyncio.CancelledError:
-                            await asyncio.shield(asyncio.to_thread(self.store.rollback_outreach, bot, token))
+                            await asyncio.shield(asyncio.to_thread(self.store.rollback_outreach, bot, token, self.clock()))
                             raise
                         except Exception:
-                            await asyncio.to_thread(self.store.rollback_outreach, bot, token)
+                            await asyncio.to_thread(self.store.rollback_outreach, bot, token, self.clock())
                             raise
                         if not isinstance(receipt, dict) or not receipt.get("message_id"):
-                            await asyncio.to_thread(self.store.rollback_outreach, bot, token)
+                            await asyncio.to_thread(self.store.rollback_outreach, bot, token, self.clock())
                             return
                         sent = self.clock()
                         sent_day = datetime.fromtimestamp(sent, LOCAL).date().toordinal()

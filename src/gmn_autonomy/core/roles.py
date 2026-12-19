@@ -21,7 +21,7 @@ COGNITIVE_ROLES: dict[str, CognitiveRole] = {
     ),
     "decision_1": CognitiveRole(
         key="decision_1",
-        model="Decision 1",
+        model="Decision 2",
         role="intuition_and_judgment",
         responsibilities=("emotion_recognition", "interest", "motivation", "social_tact"),
         modality="decision",

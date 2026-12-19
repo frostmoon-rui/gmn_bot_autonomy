@@ -20,7 +20,7 @@ def test_cognitive_roles_registry_matches_eight_role_division():
         "edge_tts",
         "sqlite", "vision",
     }
-    assert COGNITIVE_ROLES["decision_1"].model == "Decision 1"
+    assert COGNITIVE_ROLES["decision_1"].model == "Decision 2"
     assert COGNITIVE_ROLES["hydrogen"].model == "Hydrogen"
     assert COGNITIVE_ROLES["neon"].model == "Neon"
     assert COGNITIVE_ROLES["transcribe"].model == "Transcribe"
