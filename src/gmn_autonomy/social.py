@@ -198,11 +198,12 @@ class SocialEngine:
                 return Plan("silence", mood, phase_name, "")
             if self.passive_decider is not None:
                 # Share the scene classification without forwarding bystanders' messages.
-                if not learn or event.addressed or not plain(event.text, 160):
+                candidate_text = re.sub(r"\[CQ:face,[^\]]+\]", "", event.text).strip()
+                if not learn or event.addressed or not plain(candidate_text, 160):
                     return Plan("silence", mood, phase_name, "")
                 try:
                     allowed = await self.passive_decider(json.dumps(
-                        {"mood": mood, "text": plain(event.text, 160)}, ensure_ascii=False))
+                        {"mood": mood, "text": plain(candidate_text, 160)}, ensure_ascii=False))
                 except Exception:
                     allowed = False
                 if allowed is not True:

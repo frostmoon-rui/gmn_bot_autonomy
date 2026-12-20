@@ -218,7 +218,7 @@ class MemoryStore:
                  AND q.last_in<=?
                  AND ((q.due IS NOT NULL AND q.due BETWEEN ? AND ?) OR (q.due IS NULL AND p.warmth>=4 AND q.last_in BETWEEN ? AND ?))
                  ORDER BY q.due IS NULL,q.due,q.last_in LIMIT 8""",
-                 (bot, now, 2*DAY, 7*DAY, now-1800, now-2*DAY, now, now-45*DAY, now-10*DAY)).fetchall()
+                 (bot, now, 1*DAY, 2*DAY, now-1800, now-2*DAY, now, now-45*DAY, now-10*DAY)).fetchall()
         return [Outreach(bot, "private", owner, "follow_up" if due is not None else "reconnect",
                          topic if topic in TYPES else "") for owner, due, topic, _, _ in rows]
 
@@ -232,11 +232,12 @@ class MemoryStore:
                 return False
             last = db.execute("SELECT max(sent) FROM social_outreach_budget_v3 WHERE bot=?", (bot,)).fetchone()[0]
             day_used = db.execute("SELECT used FROM social_outreach_budget_v3 WHERE bot=? AND day=?", (bot,day)).fetchone()
-            if (last and now-last < 3*3600) or (day_used and day_used[0] >= 2):
+            if (last and now-last < 3600) or (day_used and day_used[0] >= 6):
                 return False
             row = db.execute("SELECT consent,last_in,due,topic,sent,awaiting,positive_reply FROM social_outreach_v3 WHERE bot=? AND kind=? AND owner=?",
                              (bot,kind,owner)).fetchone()
-            if row and row[4] > now-(2 if kind == "private" and row[6] else 7)*DAY:
+            cooldown_days = 1 if (kind == "group" or (kind == "private" and row and row[6])) else 2
+            if row and row[4] > now - cooldown_days * DAY:
                 return False
             if kind == "private":
                 if not row or row[0] != 1 or row[5] or row[1] > now-1800:

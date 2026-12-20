@@ -195,7 +195,7 @@ def scoped_hints(rows, event):
 
 def room_candidate(social, account, group, now):
     lines = social.rooms.get((account, "group", group), ())
-    if len(lines) < 4 or not 10*60 <= now-lines[-1][0] <= 120*60:
+    if len(lines) < 3 or not 5*60 <= now-lines[-1][0] <= 240*60:
         return ""
     texts = tuple(text for _,text in lines)
     if scene("", texts) in {"conflict", "help"}:

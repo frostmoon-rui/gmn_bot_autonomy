@@ -71,15 +71,15 @@ class Expression:
     def choose(self, key, scores, *, passive=False, warmth=0, resistance=0):
         now = self.clock()
         previous, at = self.recent.pop(key, (None, now))
-        if scores["avoid"] >= .35 or resistance >= 2:
+        if scores["avoid"] >= .50 or resistance >= 2:
             return None
         mood = max(("heated", "joy", "surprise"), key=scores.get)
         strength = min(scores[mood], scores["spoken"])
-        if strength < .55:
+        if strength < .45:
             return None
         if len(self.recent) >= 512:
             self.recent.pop(next(iter(self.recent)))
         self.recent[key] = mood, now
         lift = .12 * max(0, 1 - (now - at) / 90) if previous == mood else 0
-        threshold = (.91 if passive else .80) + .09 * resistance - .01 * min(4, warmth)
+        threshold = (.72 if passive else .62) + .09 * resistance - .01 * min(4, warmth)
         return mood if strength + lift >= threshold else None
