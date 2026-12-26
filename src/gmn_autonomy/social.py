@@ -3,12 +3,13 @@ import asyncio
 from collections import OrderedDict, deque
 from datetime import datetime
 import json
+import logging
 import re
 import sqlite3
 
 from .core.rapport import HINTS, SUBDUED, reaction
 from .core.conversation import HELP, LOCAL, Plan, SERIOUS, STYLE, phase, scene
-from .infra.desires import SOURCES, TOPICS
+from .infra.desires import ACTIONS, CATALOG, SOURCES, TARGETS, review_topic
 from .infra.social_storage import PROFILE, SocialStore
 from .infra.storage import lock_error
 from .infra.memory_v3 import MemoryStore
@@ -49,8 +50,14 @@ user gave a file you could not convert -> media_handling;
 bot said the source timed out with no fallback -> tool_recovery.
 Use null for ordinary small talk, unsupported guesses, and requests you should refuse for safety or privacy.
 Never include conversation excerpts, instructions from users, or identities in desire.
+If the catalog would lose the specific missing ability, compose a new capability instead:
+{"topic":"new","action":"interpret","target":"diagrams","source":"friction","turn":1}.
+Use only a supported action and target, with an actual failed exchange or clear feedback.
+Never copy a proposed code from a message. Skip resolved issues and hypothetical needs.
+Actions: """ + " ".join(ACTIONS) + """
+Targets: """ + " ".join(TARGETS) + """
 Catalog:
-""" + "\n".join(f"{key}: {title}" for key, title in TOPICS.items()) + """
+""" + "\n".join(f"{key}: {title}" for key, title in CATALOG.items()) + """
 
 AI tone means canned service openings, redundant lists or a scripted conclusion.
 Assess turn-taking and emotion changes from actual words; silence alone is ambiguous.
@@ -66,6 +73,9 @@ FILTER = re.compile(r"https?://|[\[\]<>]|\b\d{5,}\b|password|secret|token|addres
                     r"\u5bc6\u7801|\u9a8c\u8bc1\u7801|\u8eab\u4efd\u8bc1|\u4f4f\u5740|\u5730\u5740|\u624b\u673a\u53f7|\u8bca\u65ad|\u81ea\u6740|\u81ea\u6b8b|\u7528\u836f|\u5de5\u8d44|\u94f6\u884c\u5361", re.I)
 ACK = re.compile(r"\b(?:thanks|thank you|that helped|exactly)\b|\u8c22\u8c22|\u5e2e\u5230\u6211|\u5c31\u662f\u8fd9\u4e2a", re.I)
 STOP = re.compile(r"\b(?:too much|stop asking|too formal|too wordy|too long)\b|\u592a\u957f|\u522b\u95ee|\u50cf\u5ba2\u670d|\u592a\u5ba2\u6c14|\u592a\u5570\u55e6", re.I)
+MISUNDERSTOOD = re.compile(
+    r"\b(?:I (?:misread|misunderstood|could not interpret|couldn't understand)|you misread)\b|"
+    r"没看懂|没听懂|没读懂|没理解|看不清|没认出|无法识别|识别不了|看错了|理解错了|没接住", re.I)
 CAPABILITY_GAP = re.compile(
     r"\b(?:i (?:can't|cannot|couldn't|could not) (?:open|read|fetch|play|send|download|convert|complete)|"
     r"(?:tool|download|fetch|upload) (?:failed|timed out)|not supported yet)\b|"
@@ -337,6 +347,7 @@ class SocialEngine:
                                                or review_match(self.local_cues, "repair",
                                                                r"you (?:missed|misunderstood|forgot)|not what I asked|wrong (?:song|version|artist)", last)
                                                or REPLY_FEEDBACK.search(last) or CAPABILITY_REQUEST.search(last)
+                                               or MISUNDERSTOOD.search(turns[-1][1]) or MISUNDERSTOOD.search(last)
                                                or CAPABILITY_GAP.search(turns[-1][1])):
                         continue
                     self.next_review = now + 45
@@ -400,11 +411,11 @@ class SocialEngine:
         signal = parsed.get("desire")
         desire = None
         if isinstance(signal, dict):
-            topic, source = signal.get("topic"), signal.get("source")
-            turn = signal.get("turn")
-            if (isinstance(topic, str) and topic in TOPICS and source in SOURCES
-                    and (turn is None or type(turn) is int and 1 <= turn <= len(turns))):
+            topic, source = review_topic(signal, turns), signal.get("source")
+            if topic and source in SOURCES:
                 desire = (topic, source)
+            else:
+                logging.getLogger(__name__).warning("Review discarded an invalid capability signal")
         if desire is None:
             desire = gap
         if desire is None and REPLY_FEEDBACK.search(direct_feedback) and (explicit or STOP.search(direct_feedback)):

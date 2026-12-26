@@ -10,7 +10,7 @@ from pathlib import Path
 from .storage import retry_write
 
 DAY = 86400
-TOPICS = {
+CATALOG = {
     "memory_precision": "Remember the actual fact or commitment in a long message",
     "conversational_tone": "Sound natural and avoid canned phrasing",
     "group_timing": "Improve timing and turn-taking in group conversations",
@@ -26,6 +26,32 @@ TOPICS = {
     "workflow_reuse": "Combine built-in tools to complete a repeated multi-step task",
     "task_completion": "Track long-running tasks and report the final result after confirmed completion",
 }
+# Compose new capabilities without passing model text to a development worker.
+ACTIONS = "read interpret compare summarize translate verify extract organize track explain transcribe convert reconcile diagnose".split()
+TARGETS = "screenshots handwriting diagrams tables formulas charts subtitles speech recordings archives documents messages references jokes sarcasm context corrections formats events deadlines locations instructions attachments errors results".split()
+TOPICS = dict(CATALOG)
+for action in ACTIONS:
+    for target in TARGETS:
+        TOPICS[f"skill_{action}_{target}"] = f"Learn to {action} {target}"
+
+
+def review_topic(signal, turns):
+    topic = signal.get("topic")
+    turn = signal.get("turn")
+    if turn is not None and (type(turn) is not int or not 1 <= turn <= len(turns)):
+        return None
+    if not isinstance(topic, str):
+        return None
+    if topic in CATALOG:
+        return topic
+    if turn is None or not all(part.strip() for part in turns[turn - 1]):
+        return None
+    action, target = signal.get("action"), signal.get("target")
+    if action in ACTIONS and target in TARGETS:
+        return f"skill_{action}_{target}"
+    return None
+
+
 SOURCES = ("friction", "curiosity", "social")
 OUTCOME_SOURCE = "outcome"
 OUTCOMES = frozenset({"rejected", "released"})

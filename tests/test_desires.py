@@ -320,3 +320,32 @@ def test_no_invented_operational_failure():
     for answer in ("If download failed, retry", "Download failed but it now works",
                    "I cannot download it without permission", "Sure"):
         assert local_gap([("Download failed", answer)]) is None
+
+def test_new_capability_single_turn_and_dedup(tmp_path):
+    async def case():
+        now = 2_000_000
+        calls = []
+        async def review(prompt, payload):
+            calls.append(prompt)
+            return json.dumps({"desire": {"topic": "new", "source": "friction", "turn": 1,
+                                         "action": "interpret", "target": "diagrams", "detail": "private"}})
+        runtime = await ActiveLearningRuntime.open(tmp_path / "a.db", review, clock=lambda: now)
+        event = HostEvent(1, 8, 42, True, "Which pin is grounded?")
+        for _ in range(2):
+            assert runtime.social.observe(event, "I misread the diagram", learn=True)
+            now += 121
+            await runtime.social.tick()
+        assert len(calls) == 2 and "Actions:" in calls[0]
+        pool = runtime.social.storage.desires.ranked(1, now)
+        assert [(r["key"], r["score"]) for r in pool] == [("skill_interpret_diagrams", 2)]
+        assert "private" not in repr(pool)
+        runtime.social.storage.desires.outcome(1, pool[0]["key"], now, "released")
+        assert not runtime.social.storage.desires.ranked(1, now)
+    asyncio.run(case())
+
+
+@pytest.mark.parametrize("override", [{"turn": True}, {"turn": 2}, {"turn": None},
+                                      {"action": "execute"}, {"target": "user_name"}, {"target": []}])
+def test_invalid_capabilities_do_not_cross_queue_boundary(override):
+    proposal = dict(topic="new", action="read", target="tables", turn=1)
+    assert desires.review_topic({**proposal, **override}, [("question", "answer")]) is None
