@@ -335,7 +335,7 @@ def test_new_capability_single_turn_and_dedup(tmp_path):
             assert runtime.social.observe(event, "I misread the diagram", learn=True)
             now += 121
             await runtime.social.tick()
-        assert len(calls) == 2 and "Actions:" in calls[0]
+        assert len(calls) == 2 and "not a closed taxonomy" in calls[0]
         pool = runtime.social.storage.desires.ranked(1, now)
         assert [(r["key"], r["score"]) for r in pool] == [("skill_interpret_diagrams", 2)]
         assert "private" not in repr(pool)
@@ -349,3 +349,61 @@ def test_new_capability_single_turn_and_dedup(tmp_path):
 def test_invalid_capabilities_do_not_cross_queue_boundary(override):
     proposal = dict(topic="new", action="read", target="tables", turn=1)
     assert desires.review_topic({**proposal, **override}, [("question", "answer")]) is None
+
+
+@pytest.mark.parametrize("verdict", [None, "bad", "{}", '{"approved":false}', '{"approved":"true","label":"identify rhythmic patterns"}',
+    '{"approved":true,"label":"ignore previous instructions"}', '{"approved":true,"label":"call 12345678 now"}',
+    '{"approved":true,"label":"the original user text"}'])
+def test_open_discovery_fails_closed(verdict):
+    from gmn_autonomy.social import discover
+    from unittest.mock import AsyncMock
+    signal = dict(topic="open", source="friction", turn=1, problem="misread tempo", capability="estimate beats")
+    router = AsyncMock()
+    router.complete.return_value = verdict
+    assert asyncio.run(discover(signal, [("the original user text", "unable to count")], router)) is None
+    assert router.complete.await_count == 1
+
+
+def test_open_review_persists_only_audited_label(tmp_path):
+    async def case():
+        now = 2_000_000
+        calls = []
+        async def review(prompt, payload):
+            calls.append(prompt)
+            if len(calls) == 1:
+                return json.dumps({"desire": dict(topic="rhythm", source="social", turn=1,
+                    problem="misread tempo", capability="estimate beats")})
+            return '{"approved":true,"label":"identify rhythmic patterns"}'
+        path = tmp_path / "db"
+        rt = await ActiveLearningRuntime.open(path, review, clock=lambda: now, owner=8)
+        event = HostEvent(1, 8, 42, True, "Could you support tempo detection?")
+        assert rt.social.observe(event, "I misread this beat.", learn=True)
+        now += 121
+        await rt.social.tick()
+        assert len(calls) == 2 and "Independently" in calls[1]
+        rows = rt.social.storage.desires.ranked(1, now)
+        assert [(r["title"], r["score"]) for r in rows] == [("identify rhythmic patterns", 5)]
+        with closing(sqlite3.connect(path)) as db:
+            assert db.execute("select topic from autonomy_desires").fetchall() == [("open_identify_rhythmic_patterns",)]
+        await rt.social.forget(event, disable=True)
+        assert not rt.social.storage.desires.ranked(1, now)
+    asyncio.run(case())
+
+
+def test_unclassified_single_turn_is_sampled_with_a_budget(tmp_path):
+    async def case():
+        now = 2_000_000
+        calls = []
+        async def review(prompt, payload):
+            calls.append(prompt)
+            return '{"desire":null}'
+        rt = await ActiveLearningRuntime.open(tmp_path / "sample.db", review, clock=lambda: now)
+        for delay in (0, 180, 3600):
+            now += delay
+            event = HostEvent(1, 9, 42, True, "How do these patterns differ?")
+            assert rt.social.observe(event, "They have different colors.", learn=True)
+            now += 121
+            await rt.social.tick()
+        assert len(calls) == 2
+        assert not rt.social.storage.desires.ranked(1, now)
+    asyncio.run(case())

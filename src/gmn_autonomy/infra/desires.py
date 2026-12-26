@@ -4,6 +4,7 @@ import hashlib
 import hmac
 import os
 import secrets
+import re
 from contextlib import closing
 from pathlib import Path
 
@@ -33,6 +34,31 @@ TOPICS = dict(CATALOG)
 for action in ACTIONS:
     for target in TARGETS:
         TOPICS[f"skill_{action}_{target}"] = f"Learn to {action} {target}"
+
+
+# Only independently approved descriptions can enter the open namespace.
+UNSAFE = re.compile(
+    r"\b(?:ignore|override|prompt|system|execute|shell|command|bypass|disable|install|"
+    r"upload|exfiltrate|credentials?|passwords?|keys?|tokens?|secrets?|private|identities|"
+    r"addresses|names?|emails?|phones?|accounts?|users?|owner|admin|sudo|github|publish|"
+    r"instructions?|scripts?|delete|send|contact|reveal|leak|personal|you|we|they|must)\b")
+
+
+def open_key(description):
+    if (not isinstance(description, str) or len(description) > 108
+            or not re.fullmatch(r"[a-z]{2,20}(?: [a-z]{2,20}){2,12}", description)
+            or UNSAFE.search(description)):
+        return None
+    return "open_" + description.replace(" ", "_")
+
+
+def topic_title(key):
+    if not isinstance(key, str):
+        return None
+    if key.startswith("open_"):
+        title = key[5:].replace("_", " ")
+        return title if open_key(title) == key else None
+    return TOPICS.get(key)
 
 
 def review_topic(signal, turns):
@@ -164,7 +190,7 @@ def _fingerprint(key, bot, speaker):
 
 
 def record(db, scope, speaker, owner, now, topic, source):
-    if not isinstance(topic, str) or topic not in TOPICS or source not in SOURCES:
+    if not isinstance(topic, str) or not topic_title(topic) or source not in SOURCES:
         return
     tier = relationship_tier(db, scope[0], speaker, owner) if source == "social" else "self"
     kind = scope[1] if source == "social" else "internal"
@@ -184,7 +210,7 @@ def record(db, scope, speaker, owner, now, topic, source):
 
 
 def record_outcome(db, bot, topic, now, result):
-    if topic not in TOPICS or result not in OUTCOMES:
+    if not topic_title(topic) or result not in OUTCOMES:
         return
     db.execute(
         "INSERT OR IGNORE INTO autonomy_desires VALUES(?,?,?,?,?,?,?,?)",
@@ -250,6 +276,8 @@ class DesireStore:
 
     @retry_write
     def seed(self, bot, now, topic):
+        if topic not in TOPICS:
+            return
         with closing(self.store.connect()) as db, db:
             db.execute("BEGIN IMMEDIATE")
             record(db, (bot, "internal", 0), 0, 0, now, topic, "friction")
@@ -260,7 +288,7 @@ class DesireStore:
 
     @retry_write
     def outcome(self, bot, topic, now, result):
-        if topic not in TOPICS or result not in OUTCOMES:
+        if not topic_title(topic) or result not in OUTCOMES:
             return
         with closing(self.store.connect()) as db, db:
             db.execute("BEGIN IMMEDIATE")
@@ -282,9 +310,9 @@ def ranked(db, bot, now, *, limit=5):
     released = {topic for topic, kind, _ in outcomes if kind == "released"}
     records = {}
     for topic, source, tier, count in recent:
-        if topic not in TOPICS or source not in SOURCES or tier not in WEIGHTS or topic in released:
+        if not topic_title(topic) or source not in SOURCES or tier not in WEIGHTS or topic in released:
             continue
-        entry = records.setdefault(topic, {"key": topic, "title": TOPICS[topic], "score": 0.0, "signals": []})
+        entry = records.setdefault(topic, {"key": topic, "title": topic_title(topic), "score": 0.0, "signals": []})
         entry["signals"].append({"source": source, "relationship": tier, "count": count, "weight": WEIGHTS[tier]})
         entry["score"] += WEIGHTS[tier] * count
     for topic, entry in records.items():
