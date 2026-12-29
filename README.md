@@ -52,8 +52,9 @@ Private outreach requires a natural invitation and supports follow-ups about
 upcoming exams, interviews, presentations and performances. A one-time wellbeing
 cue requires an invitation in the same message and contains no health details.
 Established relationships can qualify for reconnection. Quiet groups can receive an opener
-based on a recent neutral topic. Delivery is limited to 09:00–21:00 UTC+8, two
-messages per account per day, spaced at least three hours apart and at most one
-per destination per week, shortened to two days after a positive private reply.
+based on a recent neutral topic. Delivery has no time-of-day restriction and is
+limited to two messages per account per day, spaced at least three hours apart
+and at most one per destination per week, shortened to two days after a positive
+private reply.
 An unanswered private opener blocks another attempt.
 The host's own notification, account and group policies still apply.
