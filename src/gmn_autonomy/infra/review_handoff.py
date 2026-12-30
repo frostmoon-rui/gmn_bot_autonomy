@@ -39,7 +39,8 @@ def save(engine):
         db.execute("DELETE FROM social_review_handoff")
         cipher = None
         for ready, batches in ((1, engine.ready), (0, engine.sessions.items())):
-            for (scope, speaker), (at, turns) in list(batches)[-CAP:]:
+            for (scope, speaker), item in list(batches)[-CAP:]:
+                at, turns = item[0], item[1]
                 if time.monotonic() >= deadline:
                     break
                 if not 0 <= now - at <= TTL or not _safe(turns) or not memory._allowed(db, scope, speaker):
