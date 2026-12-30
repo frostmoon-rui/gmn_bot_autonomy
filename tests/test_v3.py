@@ -216,8 +216,10 @@ def test_failed_delivery_retries_and_only_receipt_confirms(tmp_path):
         now += 26 * 3600
         queue = runtime.social.memory
         candidate = queue.candidates(1, now)[0]
-        attempts = AsyncMock(side_effect=[TimeoutError("no receipt"), {}, {"message_id": 42}])
-        with pytest.raises(TimeoutError):
+        failure = ConnectionError("not connected")
+        failure.delivery_failed_before_send = True
+        attempts = AsyncMock(side_effect=[failure, {"status": "failed"}, {"message_id": 42}])
+        with pytest.raises(ConnectionError):
             await runtime.run_outreach_once(1, lambda _: True, attempts)
         assert queue.candidates(1, now) == [candidate]
         await runtime.run_outreach_once(1, lambda _: True, attempts)
@@ -635,4 +637,29 @@ def test_drop_topic_preserves_consent_for_a_future_invitation(tmp_path):
         assert not store.candidates(1, now + 3600)
         await runtime.handle_incoming_event(request("I have an interview tomorrow"))
         assert store.candidates(1, now + DAY)
+    asyncio.run(case())
+
+@pytest.mark.parametrize("receipt", [
+    {"status": "async", "retcode": 1, "message_id": 9}, {"status": "ok", "retcode": 0},
+    {"retcode": 0, "message_id": "0"}, {}, TimeoutError(),
+])
+def test_ambiguous_outreach_consumed_without_success(tmp_path, receipt):
+    async def case():
+        now = BASE
+        runtime = await ActiveLearningRuntime.open(
+            tmp_path / "unknown.db", AsyncMock(return_value='{"send":true,"text":"How did the exam go?"}'),
+            clock=lambda: now)
+        await runtime.handle_incoming_event(request("You can message me first. I have an exam tomorrow"))
+        now += 26 * 3600
+        deliver = AsyncMock(side_effect=[receipt])
+        try:
+            await runtime.run_outreach_once(1, lambda _: True, deliver)
+        except TimeoutError:
+            assert isinstance(receipt, TimeoutError)
+        now += 601
+        await runtime.run_outreach_once(1, lambda _: True, deliver)
+        assert deliver.await_count == 1
+        with runtime.storage.connect() as db:
+            assert db.execute("SELECT event FROM social_outreach_outcomes").fetchall() == [("unknown",)]
+            assert db.execute("SELECT due,awaiting FROM social_outreach_v3").fetchone() == (None, 1)
     asyncio.run(case())

@@ -475,7 +475,8 @@ class MemoryStore:
             return token
 
     @retry_write
-    def confirm_outreach(self, bot, token, now, day):
+    def confirm_outreach(self, bot, token, now, day, *, uncertain=False):
+        """Consume the reservation and attention budget even for uncertain sends."""
         with closing(self.episodes.connect()) as db, db:
             db.execute("BEGIN IMMEDIATE")
             row = db.execute(
@@ -501,7 +502,7 @@ class MemoryStore:
             )
             _ensure_outcomes(db)
             day_iso = datetime.fromtimestamp(now, BEIJING).strftime("%Y-%m-%d")
-            db.execute("INSERT INTO social_outreach_outcomes VALUES(?,?,?,?,?,?)", (bot, day_iso, "sent", kind, owner, now))
+            db.execute("INSERT INTO social_outreach_outcomes VALUES(?,?,?,?,?,?)", (bot, day_iso, "unknown" if uncertain else "sent", kind, owner, now))
             return True
 
     @retry_write

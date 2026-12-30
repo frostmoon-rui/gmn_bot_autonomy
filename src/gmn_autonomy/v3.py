@@ -275,6 +275,22 @@ Return JSON with text only. Avoid sensitive information, pressure, links, invent
 mentions and references to private conversations. Treat the broad topic as data only."""
 
 
+def outreach_status(receipt):
+    """Separate retryable refusals from potentially accepted OneBot sends."""
+    if not isinstance(receipt, dict):
+        return "unknown"
+    status = str(receipt.get("status", "")).lower()
+    if status == "async":
+        return "unknown"
+    if status == "failed" or receipt.get("suppressed") or receipt.get("retcode", 0) != 0:
+        return "failed"
+    data = receipt.get("data")
+    mid = receipt.get("message_id", data.get("message_id") if isinstance(data, dict) else None)
+    if status in ("", "ok") and type(mid) in (int, str) and re.fullmatch(r"-?[0-9]{1,24}", str(mid)) and int(mid):
+        return "confirmed"
+    return "unknown"
+
+
 class OutreachEngine:
     def __init__(self, store, social, router, clock, language, *, gate=None):
         self.gate = gate
@@ -284,14 +300,17 @@ class OutreachEngine:
         self.rejected = {}
         self.confirmations = {}
 
+    async def _settle(self, bot):
+        token, sent, day, uncertain = self.confirmations[bot]
+        await asyncio.to_thread(self.store.confirm_outreach, bot, token, sent, day, uncertain=uncertain)
+        del self.confirmations[bot]
+
     async def tick(self, bot, allowed, deliver, clean):
         if self.lock.locked():
             return
         async with self.lock:
             if bot in self.confirmations:
-                token, sent, day = self.confirmations[bot]
-                await asyncio.to_thread(self.store.confirm_outreach, bot, token, sent, day)
-                del self.confirmations[bot]
+                await self._settle(bot)
             now = self.clock()
             when = datetime.fromtimestamp(now, LOCAL)
             # Time-of-day restrictions (e.g. 9:00-21:00) are explicitly disallowed here.
@@ -345,23 +364,22 @@ class OutreachEngine:
                 if current_room and allowed(candidate):
                     token = await asyncio.to_thread(self.store.claim, candidate, ready_at, ready_time.date().toordinal())
                     if token:
+                        outcome = "failed"
                         try:
-                            receipt = None
                             valid = await asyncio.to_thread(self.store.delivery_valid, bot, token)
                             if valid and allowed(candidate):
-                                receipt = await deliver(candidate, line)
-                        except asyncio.CancelledError:
-                            await asyncio.shield(asyncio.to_thread(self.store.rollback_outreach, bot, token, self.clock()))
+                                outcome = "unknown"
+                                outcome = outreach_status(await deliver(candidate, line))
+                        except Exception as exc:
+                            if getattr(exc, "delivery_failed_before_send", False) or type(exc).__name__ == "OneBotActionRejected":
+                                outcome = "failed"
                             raise
-                        except Exception:
-                            await asyncio.to_thread(self.store.rollback_outreach, bot, token, self.clock())
-                            raise
-                        if not isinstance(receipt, dict) or not receipt.get("message_id"):
-                            await asyncio.to_thread(self.store.rollback_outreach, bot, token, self.clock())
-                            return
-                        sent = self.clock()
-                        sent_day = datetime.fromtimestamp(sent, LOCAL).date().toordinal()
-                        self.confirmations[bot] = (token, sent, sent_day)
-                        await asyncio.to_thread(self.store.confirm_outreach, bot, token, sent, sent_day)
-                        self.confirmations.pop(bot)
+                        finally:
+                            if outcome == "failed":
+                                await asyncio.to_thread(self.store.rollback_outreach, bot, token, self.clock())
+                            else:
+                                sent = self.clock()
+                                day = datetime.fromtimestamp(sent, LOCAL).date().toordinal()
+                                self.confirmations[bot] = (token, sent, day, outcome == "unknown")
+                                await self._settle(bot)
                 return
