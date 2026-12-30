@@ -20,6 +20,9 @@ def _ensure_outcomes(db):
     db.execute(OUTCOME_TABLE_SQL)
     db.execute(OUTCOME_INDEX_SQL)
 SCHEMA = """
+CREATE TABLE IF NOT EXISTS social_review_handoff(
+ bot INTEGER NOT NULL, kind TEXT NOT NULL, owner INTEGER NOT NULL, speaker INTEGER NOT NULL,
+ ready INTEGER NOT NULL, at REAL NOT NULL, payload BLOB NOT NULL);
 CREATE TABLE IF NOT EXISTS social_memories_v3(
  bot INTEGER NOT NULL, kind TEXT NOT NULL, owner INTEGER NOT NULL, speaker INTEGER NOT NULL,
  tier TEXT NOT NULL, fact_key TEXT NOT NULL, text TEXT NOT NULL, topic TEXT NOT NULL,
@@ -88,6 +91,8 @@ class MemoryStore:
     @staticmethod
     def _delete(db, scope, speaker, *, stop_outreach=False):
         bot, kind, owner = scope
+        db.execute("DELETE FROM social_review_handoff WHERE bot=? AND kind=? AND speaker=?",
+                   (bot, kind, speaker))
         if db.execute("SELECT 1 FROM sqlite_master WHERE name='autonomy_desires'").fetchone():
             forget_actor(db, bot, speaker)
         if kind == "group":

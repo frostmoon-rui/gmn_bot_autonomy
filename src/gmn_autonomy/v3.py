@@ -151,7 +151,13 @@ async def retain(store, scope, speaker, turns, now, model, clean):
         value = clean(excerpt, 120)
         topic = topic_of(excerpt)
     else:
-        value = clean(model.get("episode"), 120)
+        quote = model.get("episode")
+        # Verify the entire source span before normalization or length clipping.
+        if not isinstance(quote, str) or not quote or quote not in last:
+            return
+        if not clean(quote, len(quote)) or (kind == "group" and PRIVATE_FLAG.search(quote)):
+            return
+        value = clean(quote, 120)
     if not value or value not in last:
         return
     if kind == "private" and not OWN.search(value):

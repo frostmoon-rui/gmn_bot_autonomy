@@ -1,5 +1,8 @@
 import asyncio
 import json
+import os
+import signal
+import sqlite3
 from pathlib import Path
 import re
 import time
@@ -75,10 +78,37 @@ class ActiveLearningRuntime:
         self.messages = DEFAULT_MESSAGES | (messages or {})
 
     @classmethod
-    async def open(cls, db_path: Path, caller: ModelCaller, **options):
+    async def open(cls, db_path: Path, caller: ModelCaller, *, handle_sigterm=None, **options):
         storage = await asyncio.to_thread(EpisodeStore, Path(db_path))
         social_store = await asyncio.to_thread(SocialStore, storage)
-        return cls(storage, caller, social_store=social_store, **options)
+        runtime = cls(storage, caller, social_store=social_store, **options)
+        from .infra.review_handoff import restore
+        await asyncio.to_thread(restore, runtime.social)
+        if handle_sigterm is None:
+            handle_sigterm = bool(os.getenv("INVOCATION_ID"))
+        if handle_sigterm and os.name == "posix" and signal.getsignal(signal.SIGTERM) == signal.SIG_DFL:
+            loop = asyncio.get_running_loop()
+
+            def stop():
+                try:
+                    runtime.checkpoint_reviews()
+                finally:
+                    loop.remove_signal_handler(signal.SIGTERM)
+                    os.kill(os.getpid(), signal.SIGTERM)
+
+            try:
+                loop.add_signal_handler(signal.SIGTERM, stop)
+            except (RuntimeError, NotImplementedError):
+                pass  # Worker threads and unsupported loops leave shutdown to the host.
+        return runtime
+
+    def checkpoint_reviews(self):
+        """Call on the owning loop after intake stops. Never wait for a model."""
+        from .infra.review_handoff import save
+        try:
+            return save(self.social)
+        except (sqlite3.Error, OSError, ValueError, RuntimeError):
+            return 0
 
     async def handle_incoming_event(self, event: HostEvent, *, learn=True) -> Decision | None:
         if not event.addressed or event.actor == event.account:

@@ -1,6 +1,6 @@
 # GMN Bot Autonomy
 
-An optional, standard-library runtime for conversational routing, scoped social
+An optional runtime for conversational routing, scoped social
 memory and bounded proactive outreach. It exposes a structured decision to
 the host. GMN Bot owns message delivery, permissions, native tools, and its
 existing active-learning policies. See [the archive review](AUDIT.md).
@@ -20,7 +20,13 @@ path. Addressed conversations and eligible group interjections use the speech
 policy automatically. Clear natural requests for recent earthquakes or bot
 status resolve to known read-only host tools. Legacy `autonomy` commands remain
 available. SQLite work runs in a thread. Model calls have deadlines and the host
-bridge can fall back after failures. There are no runtime dependencies.
+bridge can fall back after failures. Encrypted review handoff uses cryptography. Keep the database and its owner-only
+fingerprint key together in a private service directory. Never publish either.
+Under systemd, ActiveLearningRuntime.open installs a SIGTERM checkpoint only if
+the host has no existing handler. Other hosts can opt in with handle_sigterm=True
+or call runtime.checkpoint_reviews() after stopping intake. A busy database may
+skip the best-effort handoff. No model runs on shutdown. Only eligible pending
+turns are restored once within 20 minutes. In-flight and confidential turns are excluded.
 
 The host fallback handles normal messages and provider errors. Host action and
 delivery run once, outside the fallback boundary. User input and model output
