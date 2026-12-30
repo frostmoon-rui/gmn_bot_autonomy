@@ -11,12 +11,12 @@ _PROFILES = {
     "soft": ("+2%", "-2Hz", "-6%"),
 }
 _CUES = {
-    "soft": r"take your time|here for you|sending hugs|sorry for your loss",
-    "heated": r"i'm mad|i'm furious|enough already|cut it out",
-    "joy": r"we did it|so excited|hooray|hahaha",
-    "surprise": r"no way[!?]|oh wow|what[!?]{2}",
+    "soft": r"take your time|here for you|sending hugs|sorry for your loss|\u6162\u6162\u6765|\u62b1\u62b1|\u8f9b\u82e6\u4e86",
+    "heated": r"i'm mad|i'm furious|enough already|cut it out|\u6c14\u6b7b\u6211\u4e86|\u592a\u8fc7\u5206\u4e86|\u53d7\u591f\u4e86",
+    "joy": r"we did it|so excited|hooray|hahaha|\u592a\u597d\u4e86|\u592a\u68d2\u4e86|\u6210\u529f\u4e86|\u597d\u5f00\u5fc3|\u54c8\u54c8\u54c8",
+    "surprise": r"no way[!?]|oh wow|what[!?]{2}|\u4e0d\u4f1a\u5427|\u5929\u54ea|\u7adf\u7136|\u554a\uff1f",
 }
-_QUIET = r"text only|no voice|no audio|don't speak"
+_QUIET = r"text only|no voice|no audio|don't speak|\u522b\u53d1\u8bed\u97f3|\u4e0d\u8981\u8bed\u97f3|\u53d1\u6587\u5b57"
 
 
 def emotion(text, cues=None):

@@ -39,6 +39,17 @@ class GmnHostAdapter:
             return self.runtime.social.observe(request, answer, learn=learn)
         return False
 
+    def scrub_reply(self, event, reply_text, *, plan=None):
+        request = self.event(event, "", True)
+        if request and hasattr(self.runtime.social, "scrub_reply"):
+            return self.runtime.social.scrub_reply(request, reply_text, plan=plan)
+        return reply_text
+
+    def note_bot_reply(self, event, reply_text):
+        request = self.event(event, "", True)
+        if request and hasattr(self.runtime.social, "note_bot_reply"):
+            self.runtime.social.note_bot_reply(request, reply_text)
+
     async def consume(self, event, plan):
         request = self.event(event, "", True)
         if request:

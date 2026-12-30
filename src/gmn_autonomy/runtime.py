@@ -43,18 +43,20 @@ class ActiveLearningRuntime:
 
     def __init__(self, storage: EpisodeStore, caller: ModelCaller, *, messages=None, memory_filter=None, clock=time.time,
                  review_caller=None, decision_caller=None, neon_caller=None, transcribe_caller=None, image_caller=None,
-                 tts_caller=None, vision_caller=None, social_store=None, language=None, owner=0):
+                 tts_caller=None, vision_caller=None, privacy_caller=None, social_store=None, language=None, owner=0):
         self.storage, self.clock = storage, clock
         self.roles = COGNITIVE_ROLES
         self.router = LLMRouter(caller)
         self.decision_router = LLMRouter(decision_caller or review_caller or caller)
         self.neon_router = LLMRouter(neon_caller or review_caller or caller)
+        self.privacy_router = LLMRouter(privacy_caller) if privacy_caller is not None else self.neon_router
         self.social = SocialEngine(
             social_store or SocialStore(storage),
             self.neon_router,
             clock=clock,
             owner=owner,
             decision_router=self.decision_router,
+            privacy_router=self.privacy_router,
         )
         self.outreach = OutreachEngine(
             self.social.memory,

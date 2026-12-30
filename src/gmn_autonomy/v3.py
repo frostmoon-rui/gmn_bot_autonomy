@@ -1,4 +1,4 @@
-"""Natural intent, scoped memory admission, and proactive turn selection."""
+"""Natural intent, semantic-first scoped memory admission, mention throttling, and proactive outreach."""
 import asyncio
 from datetime import datetime, timedelta
 import hashlib
@@ -6,6 +6,7 @@ import json
 import re
 
 from .core.conversation import HELP, LOCAL, scene
+from .core.memory_parser import parse_message_facts
 from .infra.memory_v3 import DAY, TOPICS, Outreach
 
 WORD = {
@@ -112,7 +113,6 @@ async def incoming(store, event, scope, now, clean):
     consent = -1 if STOP.fullmatch(line) else 1 if INVITE.search(line) else None
     value = clean(event.text, 230)
     cue = next((name for name, pattern in CUES.items() if pattern.search(value)), "")
-    # Timing and a concrete, first-person activity are required; an invitation can itself supply the scope.
     due = None
     if consent == 1 and WELLBEING.search(value):
         cue = "wellbeing"
@@ -130,7 +130,13 @@ async def incoming(store, event, scope, now, clean):
     return ""
 
 
-async def retain(store, scope, speaker, turns, now, model, clean):
+def _cancel_keywords(text):
+    stop = {"the", "plan", "was", "is", "has", "been", "cancelled", "canceled", "called", "off", "not", "going", "anymore"}
+    tokens = re.findall(r"[a-z]{3,}|[\u4e00-\u9fff]{2,}", text.lower())
+    return [tok for tok in tokens if tok not in stop][:6]
+
+
+async def retain(store, scope, speaker, turns, now, model, clean, *, pre_parsed=()):
     last = turns[-1][0]
     topic = topic_of(last)
     kind = scope[1]
@@ -138,53 +144,103 @@ async def retain(store, scope, speaker, turns, now, model, clean):
     if WELLBEING.search(last):
         return
     if topic and not confidential and ((kind == "group" and GROUP_SAFE.search(last)) or SHARE.search(last)):
-        # Only the topic identifier crosses a scope; original words or speaker never do.
-        await asyncio.to_thread(store.remember, scope, speaker, "public", topic, topic, topic, now, now + 14*DAY)
+        await asyncio.to_thread(store.remember, scope, speaker, "public", topic, topic, topic, now, now + 14 * DAY)
     if kind == "group" and (confidential or not topic or not GROUP_SAFE.search(last)):
         return
+
+    # 1. Classic legacy core-fact & model episode retention (preserves exact existing semantics).
+    saved_texts = set()
     fact = stable_fact(last) if kind == "private" and OWN.search(last) else ""
     if fact:
         excerpt = fact_excerpt(last, fact)
-        # Never replace an existing permanent value with an incomplete statement.
-        if len(excerpt) > 120 or stable_fact(excerpt) != fact:
-            return
-        value = clean(excerpt, 120)
-        topic = topic_of(excerpt)
+        if len(excerpt) <= 120 and stable_fact(excerpt) == fact:
+            value = clean(excerpt, 120)
+            if value and value in last and OWN.search(value):
+                t_label = topic_of(excerpt)
+                if fact in {"relation", "milestone", "commitment"}:
+                    identity = re.findall(r"[A-Za-z]{3,}|[\u3400-\u9fff]{2}", value.lower())
+                    key = f"{fact}:{t_label or '-'}:{hashlib.sha256(' '.join(identity[:4]).encode()).hexdigest()[:12]}"
+                else:
+                    key = f"{fact}:{t_label or '-'}" if fact == "preference" else fact
+                tier = "secret" if confidential else "private_only"
+                mtype = "core_fact" if fact in ("birthday", "milestone") else ("relationship" if fact == "relation" else fact)
+                await asyncio.to_thread(
+                    store.remember, scope, speaker, tier, key, value, t_label, now, None,
+                    memory_type=mtype, subject_role="self", status="active", confidence="confirmed",
+                )
+                saved_texts.add(value.lower().rstrip(".。!！"))
     else:
         quote = model.get("episode")
         # Verify the entire source span before normalization or length clipping.
-        if not isinstance(quote, str) or not quote or quote not in last:
-            return
-        if not clean(quote, len(quote)) or (kind == "group" and PRIVATE_FLAG.search(quote)):
-            return
-        value = clean(quote, 120)
-    if not value or value not in last:
+        if (
+            isinstance(quote, str) and quote and quote in last
+            and clean(quote, len(quote))
+            and not (kind == "group" and PRIVATE_FLAG.search(quote))
+        ):
+            value = clean(quote, 120)
+            if value and value in last and (kind != "private" or OWN.search(value)) and not (confidential and kind != "private"):
+                key = "event:" + hashlib.sha256(value.encode()).hexdigest()[:18]
+                importance = model.get("importance")
+                importance = min(3, max(0, importance)) if type(importance) is int else 0
+                expires = now + (7 + 7 * importance) * DAY
+                tier = "group_only" if kind == "group" else "secret" if confidential else "private_only"
+                await asyncio.to_thread(
+                    store.remember, scope, speaker, tier, key, value, topic, now, expires,
+                    memory_type="episode", subject_role="self" if kind == "private" else "group",
+                    status="active", confidence="confirmed",
+                )
+                saved_texts.add(value.lower().rstrip(".。!！"))
+
+    # 2. Semantic-first multilingual facts parsed BEFORE truncation (multi-fact, corrections, cancellations, JA/RU).
+    if kind != "private":
         return
-    if kind == "private" and not OWN.search(value):
-        return
-    if confidential and kind != "private":
-        return
-    if fact:
-        # Logical keys allow a newly stated birthday or corrected preference to replace the older value.
-        if fact in {"relation", "milestone", "commitment"}:
-            identity = re.findall(r"[A-Za-z]{3,}|[\u3400-\u9fff]{2}", value.lower())
-            key = f"{fact}:{topic or '-'}:{hashlib.sha256(' '.join(identity[:4]).encode()).hexdigest()[:12]}"
-        else:
-            key = f"{fact}:{topic or '-'}" if fact == "preference" else fact
-    else:
-        key = "event:" + hashlib.sha256(value.encode()).hexdigest()[:18]
-    importance = model.get("importance")
-    importance = min(3,max(0,importance)) if type(importance) is int else 0
-    expires = None if fact else now + (7 + 7*importance)*DAY
-    tier = "group_only" if kind == "group" else "secret" if confidential else "private_only"
-    await asyncio.to_thread(store.remember, scope, speaker, tier, key, value, topic, now, expires)
+    parsed_facts = list(pre_parsed) if pre_parsed else parse_message_facts(last, kind=kind, clean_fn=clean)
+    for pf in parsed_facts:
+        # Never save third-party reports as the speaker's own core facts.
+        if pf.subject_role != "self":
+            continue
+        # Never promote uncertain guesses to confirmed permanent facts.
+        if pf.confidence != "confirmed":
+            continue
+        # Do not double-save an emotion row overlapping an already-saved episode from the same turn.
+        if pf.memory_type == "emotion" and saved_texts:
+            continue
+        norm_text = pf.text.lower().rstrip(".。!！")
+        if norm_text in saved_texts or any(norm_text in s or s in norm_text for s in saved_texts):
+            if pf.status not in ("cancelled", "closed", "corrected"):
+                continue
+        if pf.status == "cancelled":
+            await asyncio.to_thread(
+                store.cancel_matching, scope, speaker, _cancel_keywords(pf.text), now, pf.text,
+            )
+            continue
+        tier = "secret" if (pf.confidential or confidential) else "private_only"
+        expires = None if pf.permanent else now + (7 + 7 * pf.importance) * DAY
+        await asyncio.to_thread(
+            store.remember, scope, speaker, tier, pf.fact_key, pf.text, topic_of(pf.text) or topic, now, expires,
+            memory_type=pf.memory_type, subject_role=pf.subject_role, event_time=pf.event_time,
+            status=pf.status, confidence=pf.confidence,
+        )
+        saved_texts.add(norm_text)
 
 
-def scoped_hints(rows, event):
+def scoped_hints(rows, event, *, now=None, cooldown_seconds=3600):
+    """Select topic-relevant scoped memories while enforcing privacy tiers and mention throttling."""
     topic = topic_of(event.text)
     recall = RECALL.search(event.text)
     selected = []
-    for tier, text, label, _, _ in rows:
+    for row in rows:
+        if isinstance(row, dict):
+            tier = row["tier"]
+            text = row["text"]
+            label = row["topic"]
+            last_mentioned = float(row.get("last_mentioned") or 0)
+            status = row.get("status", "active")
+            if status in ("cancelled", "closed"):
+                continue
+        else:
+            tier, text, label = row[0], row[1], row[2]
+            last_mentioned = 0.0
         if tier == "public":
             if topic and label == topic:
                 selected.append({"public_anonymous_topic": label})
@@ -192,6 +248,9 @@ def scoped_hints(rows, event):
             if tier in {"private_only", "secret"} and event.group is not None:
                 continue
             if tier == "secret":
+                continue
+            # Avoid repeatedly bringing up the exact same non-requested memory within cooldown.
+            if not recall and now is not None and last_mentioned > 0 and (now - last_mentioned) < cooldown_seconds:
                 continue
             selected.append({"scope": tier, "detail": text})
         if len(selected) >= 3:
@@ -201,9 +260,9 @@ def scoped_hints(rows, event):
 
 def room_candidate(social, account, group, now):
     lines = social.rooms.get((account, "group", group), ())
-    if len(lines) < 3 or not 5*60 <= now-lines[-1][0] <= 240*60:
+    if len(lines) < 3 or not 5 * 60 <= now - lines[-1][0] <= 240 * 60:
         return ""
-    texts = tuple(text for _,text in lines)
+    texts = tuple(text for _, text in lines)
     if scene("", texts) in {"conflict", "help"}:
         return ""
     topic = topic_of(" ".join(texts[-4:]))
@@ -235,7 +294,6 @@ class OutreachEngine:
                 del self.confirmations[bot]
             now = self.clock()
             when = datetime.fromtimestamp(now, LOCAL)
-            # Complete pending receipts and evaluate deliverable candidates at any hour.
             # Time-of-day restrictions (e.g. 9:00-21:00) are explicitly disallowed here.
             if now < self.next_evaluation:
                 return
@@ -246,8 +304,8 @@ class OutreachEngine:
                     if topic:
                         candidates.append(Outreach(bot, "group", group, "icebreaker", topic))
             for candidate in candidates:
-                key = (candidate.account,candidate.kind,candidate.target)
-                if self.rejected.get(key,0) > now or not allowed(candidate):
+                key = (candidate.account, candidate.kind, candidate.target)
+                if self.rejected.get(key, 0) > now or not allowed(candidate):
                     continue
                 day = when.date().toordinal()
                 if not await asyncio.to_thread(self.store.claim, candidate, now, day, reserve=False):
@@ -257,8 +315,8 @@ class OutreachEngine:
                 if candidate.reason == "reconnect":
                     hints = await asyncio.to_thread(self.store.recall, (bot, "private", candidate.target), now)
                     topic = next((label for tier, _, label, _, _ in hints if tier == "private_only" and label in TOPICS), "")
-                payload = json.dumps({"reason":candidate.reason,"topic":topic,
-                                      "surface":candidate.kind,"language":self.language()},ensure_ascii=False)
+                payload = json.dumps({"reason": candidate.reason, "topic": topic,
+                                      "surface": candidate.kind, "language": self.language()}, ensure_ascii=False)
                 if self.gate is not None:
                     result = await self.gate.complete(OUTREACH_GATE, payload)
                     try:
@@ -267,7 +325,6 @@ class OutreachEngine:
                         return
                     if not isinstance(approval, dict) or approval.get("send") is not True:
                         return
-                    # Time-of-day restrictions (e.g. 9:00-21:00) are explicitly disallowed here.
                     if not allowed(candidate):
                         return
                 raw = await self.router.complete(OUTREACH_WRITE if self.gate else OUTREACH_REVIEW, payload)
@@ -278,14 +335,13 @@ class OutreachEngine:
                 approved = isinstance(value, dict) and value.get("send", self.gate is not None) is True
                 line = clean(value.get("text"), 120) if approved else ""
                 if not line or "@" in line or HELP.search(line):
-                    self.rejected = {k:v for k,v in self.rejected.items() if v>now}
-                    self.rejected[key] = now+6*3600
+                    self.rejected = {k: v for k, v in self.rejected.items() if v > now}
+                    self.rejected[key] = now + 6 * 3600
                     return
                 ready_at = self.clock()
                 ready_time = datetime.fromtimestamp(ready_at, LOCAL)
                 current_room = candidate.kind != "group" or room_candidate(
                     self.social, candidate.account, candidate.target, ready_at) == candidate.topic
-                # Time-of-day restrictions (e.g. 9:00-21:00) are explicitly disallowed here.
                 if current_room and allowed(candidate):
                     token = await asyncio.to_thread(self.store.claim, candidate, ready_at, ready_time.date().toordinal())
                     if token:

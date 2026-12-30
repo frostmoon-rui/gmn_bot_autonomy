@@ -8,8 +8,8 @@ FIGHT = re.compile(r"shut up|go away|idiot|fuck off|闭嘴|滚开|吵架|别吵|
 HELP = re.compile(r"\b(?:help|emergency|how do I|urgent)\b|救命|求助|很急|怎么办", re.I)
 PLAY = re.compile(r"\blol\b|\blmao\b|哈哈|笑死|绷不住|乐了|玩梗|🙃|doge|😂", re.I)
 SARCASM = re.compile(r"(?:great|fantastic|太好了|真棒).*(?:🙃|呵呵|又要|again[\s!.]*$)", re.I)
-EXPLICIT = re.compile(r"\x60{3}|https?://|^\s*(?:>\s|\|)", re.M)
-SERIOUS = re.compile(r"\b(?:explain|compare|steps|code|recipe|sources|translate|detailed)\b|详细|解释|如何|步骤|教程|代码|来源|翻译|分析", re.I)
+EXPLICIT = re.compile(r"\x60{3}|https?://|^\s*(?:>\s|\|)|Traceback \(most recent call last\)|^\s*(?:def |class |import |from \S+ import )", re.M)
+SERIOUS = re.compile(r"\b(?:explain|compare|steps|code|recipe|sources|translate|detailed|debug|error|python|sql|api)\b|详细|解释|如何|步骤|教程|代码|来源|翻译|分析|报错|调试", re.I)
 FILLER = re.compile(r"^\s*(?:您好[，,！!：:\s]*|很高兴为您解答[，,:：！!\s]*|好的[，,]\s*|总而言之[，,：:\s]*|hello there[!,\s]*|happy to help[!,\s]*|certainly[!,\s]*|in conclusion[,:!\s]*)", re.I)
 SENTENCES = re.compile(r"(?<=[。！？!?；;])|(?<=[.])\s+|\n+")
 STYLE = (
@@ -33,6 +33,9 @@ class Plan:
     budgeted: bool = False
     restrained: bool = False
     warmth: int = 0
+    mode: str = "reply"
+    voice_suggested: bool = False
+    avoid_question: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -63,7 +66,7 @@ def scene(text, recent):
 
 
 def render(text, *, group=False, passive=False, phase_name="normal", bubble_limit=None):
-    """Prepare all bubbles before transport. Leave rich output on the host's normal path."""
+    """Prepare all bubbles before transport. Leave rich or technical output intact on the host path."""
     if not text or "[CQ:" in text or EXPLICIT.search(text.replace("[SPLIT]", "\n")):
         return None
     natural = re.sub(r"(?m)^\s*#{1,6}\s+", "", text.replace("[SPLIT]", "\n"))
@@ -92,7 +95,7 @@ def render(text, *, group=False, passive=False, phase_name="normal", bubble_limi
         if bubbles and len(bubbles[-1]) + len(joiner) + len(value) <= target:
             bubbles[-1] += joiner + value
         elif len(bubbles) < limit:
-            bubbles.append(value if len(value) <= ceiling else value[:ceiling-1].rstrip() + "…")
+            bubbles.append(value if len(value) <= ceiling else value[:ceiling - 1].rstrip() + "…")
         elif len(bubbles[-1]) + len(joiner) + len(value) <= ceiling:
             bubbles[-1] += joiner + value
         else:
