@@ -10,17 +10,17 @@ from .core.memory_parser import parse_message_facts
 from .infra.memory_v3 import DAY, TOPICS, Outreach
 
 WORD = {
-    "astronomy": r"astronomy|telescope|\u671b\u8fdc\u955c|\u89c2\u661f|\u661f\u7a7a",
+    "astronomy": r"astronomy|telescope|\u671b\u8fdc\u955c|\u89c0\u661f|\u89c2\u661f|\u661f\u7a7a",
     "cats": r"\bcats?\b|\u732b\u732b|\u5c0f\u732b",
-    "music": r"music|song|concert|\u97f3\u4e50|\u542c\u6b4c|\u6f14\u5531",
-    "games": r"game|gaming|\u6e38\u620f|\u8dd1\u9177",
+    "music": r"music|song|concert|\u97f3\u6a02|\u97f3\u4e50|\u542c\u6b4c|\u6f14\u5531",
+    "games": r"game|gaming|\u904a\u6232|\u6e38\u620f|\u8dd1\u9177",
     "books": r"books?|novel|reading|\u5c0f\u8bf4|\u8bfb\u4e66",
     "cooking": r"cooking|baking|recipe|\u70d8\u7119|\u505a\u996d",
     "plants": r"gardening|plants?|\u56ed\u827a|\u690d\u7269",
     "weather": r"weather|rain|clouds?|\u5929\u6c14|\u4e0b\u96e8",
 }
 TOPIC_WORDS = {name: re.compile(pattern, re.I) for name, pattern in WORD.items()}
-PRIVATE_FLAG = re.compile(r"between us|don't tell anyone|keep this private|\u522b\u544a\u8bc9\u522b\u4eba|\u53ea\u80fd\u4f60\u77e5\u9053|\u6211\u4eec\u4e4b\u95f4\u7684\u79d8\u5bc6|\u522b\u5916\u4f20", re.I)
+PRIVATE_FLAG = re.compile(r"\u4fdd\u5bc6|\u5225\u544a\u8a34|\u5225\u5916\u50b3|\u79d8\u5bc6|\u7955\u5bc6|keep it private|between us|don't tell anyone|keep this private|\u522b\u544a\u8bc9\u522b\u4eba|\u53ea\u80fd\u4f60\u77e5\u9053|\u6211\u4eec\u4e4b\u95f4\u7684\u79d8\u5bc6|\u522b\u5916\u4f20", re.I)
 SHARE = re.compile(r"\b(?:you can share|safe to share|feel free to share)\b|\u53ef\u4ee5\u548c\u522b\u4eba\u804a|\u53ef\u4ee5\u5bf9\u5916\u5206\u4eab|\u8fd9\u4e2a\u8bdd\u9898\u53ef\u4ee5\u516c\u5f00", re.I)
 CORE = {
     "birthday": re.compile(r"\bmy birthday is\b|\u6211(?:\u7684)?\u751f\u65e5", re.I),
@@ -46,6 +46,11 @@ TIME = re.compile(r"\btomorrow\b|\u660e\u5929|\u660e\u65e5", re.I)
 JOKE = re.compile(r"\b(?:lol|lmao|jk|just kidding|not really|sarcasm)\b|开玩笑|哈哈|反话|手动狗头|🙃", re.I)
 POSITIVE_REPLY = re.compile(r"\b(?:thanks|thank you|I appreciate)\b|谢谢|感谢|有心了", re.I)
 WELLBEING = re.compile(r"\bI (?:have|caught) a cold\b|\u6211(?:\u6709\u70b9|\u5f97\u4e86|\u6709\u70b9\u513f|\u597d\u50cf)?\u611f\u5192", re.I)
+GROUP_RESTRICTED = re.compile(
+    r"@|https?://|\b(?:phone|email|address|birthday|password|secret|contact|passport)\b|"
+    r"\u751f\u65e5|\u8054\u7cfb|\u806f\u7d61|\u96fb\u8a71|\u7535\u8bdd|\u5bc6\u78bc|\u8eab\u4efd\u8b49",
+    re.I,
+)
 GROUP_SAFE = re.compile(r"\b(?:tonight|today|we saw|we played)\b|\u521a\u624d|\u5927\u5bb6|\u6211\u4eec|\u665a\u4e0a|\u4eca\u5929", re.I)
 TOOL_INTENTS = {
     "earthquake": re.compile(r"(?:did (?:we just have|an earthquake just happen)|was that an earthquake|any recent earthquakes|\u521a\u624d(?:\u662f\u4e0d\u662f|\u6709\u6ca1\u6709)?\u5730\u9707(?:\u4e86)?(?:\u5417)?|\u6700\u8fd1\u6709\u5730\u9707\u5417)", re.I),
@@ -136,17 +141,33 @@ def _cancel_keywords(text):
     return [tok for tok in tokens if tok not in stop][:6]
 
 
+def grounded_quote(source, quote):
+    """Match full evidence and return only the original span, never model text."""
+    if not isinstance(quote, str) or not quote.strip() or len(quote) > 1600:
+        return ""
+    punctuation = str.maketrans("\uff0c\u3002\uff01\uff1f\uff1a\uff1b", ",.!?:;")
+    source = source.strip()
+    target = " ".join(quote.translate(punctuation).split())
+    start = " ".join(source.translate(punctuation).split()).find(target)
+    if start < 0:
+        return ""
+    spans = list(re.finditer(r"\S|\s+", source))
+    return source[spans[start].start():spans[start + len(target) - 1].end()]
+
+
 async def retain(store, scope, speaker, turns, now, model, clean, *, pre_parsed=()):
     last = turns[-1][0]
     topic = topic_of(last)
     kind = scope[1]
     confidential = PRIVATE_FLAG.search(last)
-    if WELLBEING.search(last):
-        return
+    if kind == "group" and GROUP_RESTRICTED.search(last):
+        return "sensitive"
+    if WELLBEING.search(last) or not clean(last, len(last)):
+        return "sensitive"
     if topic and not confidential and ((kind == "group" and GROUP_SAFE.search(last)) or SHARE.search(last)):
         await asyncio.to_thread(store.remember, scope, speaker, "public", topic, topic, topic, now, now + 14 * DAY)
     if kind == "group" and (confidential or not topic or not GROUP_SAFE.search(last)):
-        return
+        return "private" if confidential else "topic" if not topic else "group_context"
 
     # 1. Classic legacy core-fact & model episode retention (preserves exact existing semantics).
     saved_texts = set()
@@ -170,14 +191,14 @@ async def retain(store, scope, speaker, turns, now, model, clean, *, pre_parsed=
                 )
                 saved_texts.add(value.lower().rstrip(".。!！"))
     else:
-        quote = model.get("episode")
+        quote = grounded_quote(last, model.get("episode"))
         # Verify the entire source span before normalization or length clipping.
         if (
             isinstance(quote, str) and quote and quote in last
             and clean(quote, len(quote))
             and not (kind == "group" and PRIVATE_FLAG.search(quote))
         ):
-            value = clean(quote, 120)
+            value = quote[:120].strip()
             if value and value in last and (kind != "private" or OWN.search(value)) and not (confidential and kind != "private"):
                 key = "event:" + hashlib.sha256(value.encode()).hexdigest()[:18]
                 importance = model.get("importance")
@@ -193,6 +214,8 @@ async def retain(store, scope, speaker, turns, now, model, clean, *, pre_parsed=
 
     # 2. Semantic-first multilingual facts parsed BEFORE truncation (multi-fact, corrections, cancellations, JA/RU).
     if kind != "private":
+        if not saved_texts:
+            return "no_episode" if not model.get("episode") else "ungrounded"
         return
     parsed_facts = list(pre_parsed) if pre_parsed else parse_message_facts(last, kind=kind, clean_fn=clean)
     for pf in parsed_facts:
@@ -222,6 +245,9 @@ async def retain(store, scope, speaker, turns, now, model, clean, *, pre_parsed=
             status=pf.status, confidence=pf.confidence,
         )
         saved_texts.add(norm_text)
+    if not fact and model.get("episode") and not saved_texts:
+        return "ungrounded" if not quote else "ownership"
+
 
 
 def scoped_hints(rows, event, *, now=None, cooldown_seconds=3600):

@@ -25,6 +25,8 @@ CREATE INDEX IF NOT EXISTS telemetry_day_idx ON autonomy_telemetry_daily(bot, da
 ALLOWED_METRICS = frozenset({
     "observe_accepted",
     "observe_dropped",
+    "review_degraded",
+    "memory_filtered",
     "review_attempted",
     "review_succeeded",
     "review_failed",
@@ -90,6 +92,8 @@ def summarize_day(db, bot, day_iso):
             "succeeded": 0,
             "failed": 0,
             "skipped": 0,
+            "review_degraded": {},
+            "memory_filtered": {},
             "failure_reasons": {},
             "skip_reasons": {},
         },
@@ -125,6 +129,9 @@ def summarize_day(db, bot, day_iso):
             summary["dropped"]["total"] += count
             if detail:
                 summary["dropped"]["by_reason"][detail] = summary["dropped"]["by_reason"].get(detail, 0) + count
+        elif metric in ("review_degraded", "memory_filtered"):
+            counts = summary["reviews"][metric]
+            counts[detail] = counts.get(detail, 0) + count
         elif metric == "review_attempted":
             summary["reviews"]["attempted"] += count
         elif metric == "review_succeeded":
