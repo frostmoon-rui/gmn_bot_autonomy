@@ -210,6 +210,13 @@ class MemoryStore:
             if not self._allowed(db, source_scope, source_speaker):
                 return "disabled"
             migrate_memory_v3(db)
+            # Remove stale episodes before upsert and the 24-slot recency trim.
+            # Reusing an expired key must not inherit its mention cooldown.
+            db.execute(
+                """DELETE FROM social_memories_v3 WHERE bot=? AND kind=? AND owner=? AND speaker=?
+                   AND expires IS NOT NULL AND expires<=?""",
+                (*scope, speaker, now),
+            )
             if tier == "secret":
                 db.execute(
                     """DELETE FROM social_memories_v3 WHERE bot=? AND kind='private'

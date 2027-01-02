@@ -387,11 +387,14 @@ class SocialEngine:
                     "without attribution. Never imply a private source or parade database recall. "
                     + json.dumps(facts, ensure_ascii=False)
                 )
+                public_keys = [item["public_anonymous_topic"] for item in facts if "public_anonymous_topic" in item]
+                if public_keys:
+                    await asyncio.to_thread(self.memory.mark_mentioned, (key[0], "public", 0), public_keys, now)
                 if any("detail" in item for item in facts):
                     memories.extend(facts)
                     mentioned_keys = [
                         r["fact_key"] for r in rich_rows
-                        if any(item.get("detail") == r["text"] for item in facts)
+                        if any(item.get("scope") == r["tier"] and item.get("detail") == r["text"] for item in facts)
                     ]
                     if mentioned_keys:
                         await asyncio.to_thread(self.memory.mark_mentioned, key, mentioned_keys, now)

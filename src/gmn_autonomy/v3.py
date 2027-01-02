@@ -292,17 +292,17 @@ def scoped_hints(rows, event, *, now=None, cooldown_seconds=3600):
         else:
             tier, text, label = row[0], row[1], row[2]
             last_mentioned = 0.0
+        expires = row.get("expires") if isinstance(row, dict) else row[4] if len(row) >= 5 else None
+        if now is not None and expires is not None and expires <= now:
+            continue
+        if not recall and now is not None and last_mentioned > 0 and now - last_mentioned < cooldown_seconds:
+            continue
         if tier == "public":
-            if topic and label == topic:
+            if topic and label == topic and label in TOPICS:
                 selected.append({"public_anonymous_topic": label})
-        elif (topic and label == topic) or recall:
-            if tier in {"private_only", "secret"} and event.group is not None:
-                continue
-            if tier == "secret":
-                continue
-            # Avoid repeatedly bringing up the exact same non-requested memory within cooldown.
-            if not recall and now is not None and last_mentioned > 0 and (now - last_mentioned) < cooldown_seconds:
-                continue
+        elif tier == ("group_only" if event.group is not None else "private_only") and (
+            (topic and label == topic) or recall
+        ):
             selected.append({"scope": tier, "detail": text})
         if len(selected) >= 3:
             break
