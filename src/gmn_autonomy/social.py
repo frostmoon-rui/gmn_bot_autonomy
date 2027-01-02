@@ -9,14 +9,13 @@ import sqlite3
 
 from .core.conversation import HELP, LOCAL, Plan, SERIOUS, STYLE, phase, scene
 from .core.expression import AntiTemplateGuard, classify_feedback_signals, decide_expression
-from .core.memory_parser import parse_message_facts
 from .core.rapport import HINTS, SUBDUED, reaction
 from .infra.desires import CATALOG, SOURCES, review_topic
 from .infra.memory_v3 import MemoryStore
 from .infra.privacy_audit import PRIVACY_AUDIT_PROMPT, audit_open_proposal
 from .infra.social_storage import PROFILE, SocialStore
 from .infra.storage import lock_error
-from .v3 import OWN, PRIVATE_FLAG, SHARE, fact_excerpt, retain, scoped_hints, stable_fact
+from .v3 import OWN, PRIVATE_FLAG, SHARE, ObservedFacts, fact_excerpt, retain, scoped_hints, stable_fact
 
 PRIVACY_REVIEW = PRIVACY_AUDIT_PROMPT
 
@@ -426,9 +425,10 @@ class SocialEngine:
         source = event.text
         now = self.clock()
         kind = "private" if event.group is None else "group"
-        incoming, outgoing = plain(source), plain(text_only.replace("[SPLIT]", " "))
+        incoming = source.strip()[:240] if plain(source) else ""
+        outgoing = plain(text_only.replace("[SPLIT]", " "))
         # Parse semantic facts BEFORE truncation on long messages.
-        parsed_facts = parse_message_facts(source, kind=kind, clean_fn=plain) if kind == "private" else []
+        parsed_facts = ObservedFacts(source) if incoming and kind == "private" else ()
         if incoming and len(source) > 240:
             flag = PRIVATE_FLAG.search(source)
             fact = stable_fact(source) if event.group is None else ""
@@ -437,31 +437,22 @@ class SocialEngine:
                 if not exact or len(exact) > 120 or stable_fact(exact) != fact:
                     self._telemetry(event.account, now, "observe_dropped", "incomplete_fact")
                     return False
-                exact_plain = plain(exact)
-                if not exact_plain:
+                if not parsed_facts or not plain(exact):
                     self._telemetry(event.account, now, "observe_dropped", "filtered_fact")
                     return False
-                if not flag:
-                    incoming = exact_plain
-                elif not PRIVATE_FLAG.search(incoming) or exact_plain not in incoming:
-                    incoming = plain(f"{flag.group(0)}; {exact_plain}")
-            else:
-                if flag and not PRIVATE_FLAG.search(incoming):
-                    start = max((m.end() for m in re.finditer(r"[。！？；;\n]|[.!?](?=\s|$)", source[:flag.start()])),
-                                default=0)
-                    flagged = plain(source[start:], 120)
-                    if not PRIVATE_FLAG.search(flagged):
-                        flagged = plain(source[flag.start():], 120)
-                    incoming = plain(f"{flagged}; {incoming}")
+                incoming = exact
+            # Keep a contiguous span even if the privacy flag and fact are far
+            # apart. The separately parsed facts already carry confidentiality.
+            if flag and not PRIVATE_FLAG.search(incoming):
+                incoming = source[flag.start():flag.start() + 240]
+            if not fact:
                 # Reject truncated long confidential joke/question turns from promoting to secret facts.
                 if event.group is None and stable_fact(incoming):
                     self._telemetry(event.account, now, "observe_dropped", "truncated_fact_risk")
                     return False
                 # Preserve parsed facts located near the end of long messages when safe.
                 if event.group is None and parsed_facts and not flag and not re.search(r"[?\uFF1F]\s*$", source.strip()):
-                    fact_summary = "; ".join(f.text for f in parsed_facts[:3])
-                    if fact_summary and plain(fact_summary):
-                        incoming = plain(fact_summary)
+                    incoming = parsed_facts[0].text
         if not incoming or not outgoing:
             self._telemetry(event.account, now, "observe_dropped", "empty_or_filtered")
             return False
@@ -482,7 +473,7 @@ class SocialEngine:
             turns = []
             prior_facts = []
         self.sessions[key] = (now, (turns + [(incoming, outgoing)])[-5:])
-        self.session_facts[key] = (prior_facts + [tuple(parsed_facts)])[-5:]
+        self.session_facts[key] = (prior_facts + [parsed_facts])[-5:]
         self.sessions.move_to_end(key)
         self.session_facts.move_to_end(key)
         if len(self.sessions) > 96:

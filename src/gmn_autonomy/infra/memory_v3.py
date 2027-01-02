@@ -4,6 +4,7 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from uuid import uuid4
 
+from ..core.memory_parser import identity_keys, replaces
 from .desires import forget_actor
 from .storage import retry_write
 
@@ -85,6 +86,11 @@ class Outreach:
     target: int
     reason: str
     topic: str
+
+
+class _ScopedRow(dict):
+    """Retain the SQL boundary in memory without adding IDs to the payload."""
+    __slots__ = ("origin",)
 
 
 class MemoryStore:
@@ -217,25 +223,38 @@ class MemoryStore:
                    AND expires IS NOT NULL AND expires<=?""",
                 (*scope, speaker, now),
             )
-            if tier == "secret":
-                db.execute(
-                    """DELETE FROM social_memories_v3 WHERE bot=? AND kind='private'
-                       AND owner=? AND speaker=? AND fact_key=?""",
-                    (bot, owner, speaker, key),
-                )
-            elif tier == "private_only":
-                db.execute(
-                    """DELETE FROM social_memories_v3 WHERE bot=? AND kind='private'
-                       AND owner=? AND speaker=? AND tier='secret' AND fact_key=?""",
-                    (bot, owner, speaker, key),
-                )
-            if status in ("cancelled", "closed") and key.startswith(("commitment:", "open_loop:")):
-                # Mark matching active commitments/open_loops as cancelled/closed so stale plans do not resurface.
-                db.execute(
-                    """UPDATE social_memories_v3 SET status=?, text=?, updated=?, expires=?
-                       WHERE bot=? AND kind=? AND owner=? AND speaker=? AND fact_key=?""",
-                    (status, text, now, now + 7 * DAY, *scope, speaker, key),
-                )
+            # Reconcile legacy hash keys and episode echoes in the same transaction
+            # as the new fact. An unrelated speaker or scope is never a candidate.
+            if tier != "public":
+                scoped = (*scope, speaker)
+                if (confidence == "confirmed" and subject_role in {"self", "group"} and
+                        (key == "birthday" or key.startswith(("preference:", "commitment:self:")))):
+                    targets = replaces(text, key)
+                    older = db.execute(
+                        """SELECT rowid, fact_key, text, updated FROM social_memories_v3
+                           WHERE bot=? AND kind=? AND owner=? AND speaker=?
+                           AND (status NOT IN ('cancelled','closed','superseded') OR updated>?)
+                           AND confidence='confirmed'""", (*scoped, now),
+                    ).fetchall()
+                    for rowid, old_key, previous, updated in older:
+                        if old_key not in targets and not targets.intersection(identity_keys(previous)):
+                            continue
+                        if updated > now:
+                            db.rollback()
+                            return "ungrounded"
+                        if old_key != key:
+                            db.execute(
+                                """UPDATE social_memories_v3 SET status='superseded',expires=?
+                                   WHERE rowid=?""", (now + 7 * DAY, rowid),
+                            )
+                if tier in {"private_only", "secret"}:
+                    db.execute(
+                        """DELETE FROM social_memories_v3 WHERE bot=? AND kind=?
+                           AND owner=? AND speaker=? AND fact_key=? AND tier<>?""",
+                        (*scoped, key, tier),
+                    )
+            if status in ("cancelled", "closed", "superseded"):
+                expires = now + 7 * DAY
             if expires is None:
                 count, existing = db.execute(
                     """SELECT count(*), max(tier=? AND fact_key=?) FROM social_memories_v3
@@ -243,6 +262,7 @@ class MemoryStore:
                     (tier, key, *scope, speaker),
                 ).fetchone()
                 if count >= 32 and not existing:
+                    db.rollback()
                     return "capacity"
             db.execute(
                 """INSERT INTO social_memories_v3(
@@ -250,6 +270,8 @@ class MemoryStore:
                        memory_type,subject_role,event_time,status,confidence,last_mentioned,mention_count)
                    VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,0,0)
                    ON CONFLICT(bot,kind,owner,speaker,tier,fact_key) DO UPDATE SET
+                       last_mentioned=CASE WHEN text=excluded.text THEN last_mentioned ELSE 0 END,
+                       mention_count=CASE WHEN text=excluded.text THEN mention_count ELSE 0 END,
                        text=excluded.text,
                        topic=excluded.topic,
                        updated=excluded.updated,
@@ -306,7 +328,7 @@ class MemoryStore:
             return db.execute(
                 """SELECT tier,text,topic,updated,expires FROM social_memories_v3
                    WHERE bot=? AND tier IN (?,?,?) AND ((kind=? AND owner=?) OR (kind='public' AND owner=0))
-                   AND status NOT IN ('cancelled','closed')
+                   AND status NOT IN ('cancelled','closed','superseded')
                    AND confidence='confirmed'
                    AND (expires IS NULL OR expires>?) ORDER BY updated DESC LIMIT 32""",
                 (bot, *tiers, kind, owner, now),
@@ -315,7 +337,9 @@ class MemoryStore:
     def recall_rich(self, scope, now, *, include_inactive=False):
         bot, kind, owner = scope
         tiers = ("group_only", "public", "public") if kind == "group" else ("private_only", "secret", "public")
-        status_clause = "" if include_inactive else "AND status NOT IN ('cancelled','closed') AND confidence='confirmed'"
+        # Score up to 32 facts + 24 episodes + 14 anonymous topics. The
+        # five-field recall() API keeps its original most-recent-32 contract.
+        status_clause = "" if include_inactive else "AND status NOT IN ('cancelled','closed','superseded') AND confidence='confirmed'"
         with closing(self.episodes.connect()) as db:
             migrate_memory_v3(db)
             rows = db.execute(
@@ -324,7 +348,7 @@ class MemoryStore:
                     FROM social_memories_v3
                     WHERE bot=? AND tier IN (?,?,?) AND ((kind=? AND owner=?) OR (kind='public' AND owner=0))
                     {status_clause}
-                    AND (expires IS NULL OR expires>?) ORDER BY updated DESC LIMIT 32""",
+                    AND (expires IS NULL OR expires>?) ORDER BY updated DESC, rowid DESC LIMIT 70""",
                 (bot, *tiers, kind, owner, now),
             ).fetchall()
         cols = (
@@ -332,7 +356,12 @@ class MemoryStore:
             "memory_type", "subject_role", "event_time", "status", "confidence",
             "last_mentioned", "mention_count",
         )
-        return [dict(zip(cols, row)) for row in rows]
+        result = []
+        for record in rows:
+            row = _ScopedRow(zip(cols, record))
+            row.origin = (bot, "public", 0) if row["tier"] == "public" else scope
+            result.append(row)
+        return result
 
     @retry_write
     def mark_mentioned(self, scope, fact_keys, now):

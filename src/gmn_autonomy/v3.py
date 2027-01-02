@@ -4,9 +4,11 @@ from datetime import datetime, timedelta
 import hashlib
 import json
 import re
+import time
 
 from .core.conversation import HELP, LOCAL, scene
-from .core.memory_parser import parse_message_facts
+from .core.memory_parser import PRIVATE_FLAG as PARSER_PRIVATE
+from .core.memory_parser import identity_keys, non_assertion, parse_message_facts, recall_terms, replaces
 from .infra.memory_v3 import DAY, TOPICS, Outreach
 
 WORD = {
@@ -27,6 +29,7 @@ WORD = {
 }
 TOPIC_WORDS = {name: re.compile(pattern, re.I) for name, pattern in WORD.items()}
 PRIVATE_FLAG = re.compile(r"\u4fdd\u5bc6|\u5225\u544a\u8a34|\u5225\u5916\u50b3|\u79d8\u5bc6|\u7955\u5bc6|keep it private|between us|don't tell anyone|keep this private|\u522b\u544a\u8bc9\u522b\u4eba|\u53ea\u80fd\u4f60\u77e5\u9053|\u6211\u4eec\u4e4b\u95f4\u7684\u79d8\u5bc6|\u522b\u5916\u4f20", re.I)
+PRIVATE_FLAG = re.compile(PRIVATE_FLAG.pattern + '|' + PARSER_PRIVATE.pattern, re.I)
 SHARE = re.compile(r"\b(?:you can share|safe to share|feel free to share)\b|\u53ef\u4ee5\u548c\u522b\u4eba\u804a|\u53ef\u4ee5\u5bf9\u5916\u5206\u4eab|\u8fd9\u4e2a\u8bdd\u9898\u53ef\u4ee5\u516c\u5f00", re.I)
 CORE = {
     "birthday": re.compile(r"\bmy birthday is\b|\u6211(?:\u7684)?\u751f\u65e5", re.I),
@@ -46,6 +49,7 @@ STOP = re.compile(r"(?:don't message me first|no more check-ins|stop checking in
 LEARN_OFF = re.compile(r"(?:don't (?:remember|learn from) my (?:messages|chats)|stop remembering my messages|\u522b\u8bb0\u6211\u7684(?:\u6d88\u606f|\u804a\u5929)|\u4e0d\u8981\u518d\u8bb0\u6211\u7684(?:\u6d88\u606f|\u804a\u5929))", re.I)
 LEARN_ON = re.compile(r"(?:you can (?:remember|learn from) my (?:messages|chats)|\u53ef\u4ee5\u8bb0\u6211\u7684(?:\u6d88\u606f|\u804a\u5929))", re.I)
 RECALL = re.compile(r"\b(?:remember|last time|my birthday)\b|\u8fd8\u8bb0\u5f97|\u8bb0\u4e0d\u8bb0\u5f97|\u4e0a\u6b21|\u6211\u7684\u751f\u65e5", re.I)
+RECALL = re.compile(RECALL.pattern + r"|\u8bb0\u5f97\u5417|\u899a\u3048\u3066|\u601d\u3044\u51fa|\u043f\u043e\u043c\u043d\u0438\u0448\u044c|\u0432\u0441\u043f\u043e\u043c\u043d\u0438", re.I)
 OWN = re.compile(r"\b(?:I|my)\b|\u6211", re.I)
 FINISHED = re.compile(r"\b(?:finished|went well|passed|is over)\b|\u8003\u5b8c|\u7ed3\u675f\u4e86|\u8fc7\u4e86", re.I)
 TIME = re.compile(r"\btomorrow\b|\u660e\u5929|\u660e\u65e5", re.I)
@@ -144,12 +148,6 @@ async def incoming(store, event, scope, now, clean):
     return ""
 
 
-def _cancel_keywords(text):
-    stop = {"the", "plan", "was", "is", "has", "been", "cancelled", "canceled", "called", "off", "not", "going", "anymore"}
-    tokens = re.findall(r"[a-z]{3,}|[\u4e00-\u9fff]{2,}", text.lower())
-    return [tok for tok in tokens if tok not in stop][:6]
-
-
 def grounded_quote(source, quote):
     """Match full evidence and return only the original span, never model text."""
     if not isinstance(quote, str) or not quote.strip() or len(quote) > 1600:
@@ -162,6 +160,15 @@ def grounded_quote(source, quote):
         return ""
     spans = list(re.finditer(r"\S|\s+", source))
     return source[spans[start].start():spans[start + len(target) - 1].end()]
+
+
+class ObservedFacts(tuple):
+    """Local parser results anchored before the 240-character review window."""
+
+    def __new__(cls, source):
+        facts = super().__new__(cls, parse_message_facts(source, kind="private"))
+        facts.rejected = not facts and non_assertion(source)
+        return facts
 
 
 async def retain(store, scope, speaker, turns, now, model, clean, *, pre_parsed=()):
@@ -182,32 +189,17 @@ async def retain(store, scope, speaker, turns, now, model, clean, *, pre_parsed=
     if kind == "group" and (confidential or not topic or not GROUP_SAFE.search(last)):
         return "private" if confidential else "topic" if not topic else "group_context"
 
-    # 1. Classic legacy core-fact & model episode retention (preserves exact existing semantics).
+    # Use one writer for facts. A model echo must never leave an independent
+    # active episode for a cancelled plan or the previous version of a fact.
     saved_texts = set()
     reason = "no_episode"
-    fact = stable_fact(last) if kind == "private" and OWN.search(last) else ""
-    if fact:
-        reason = "ungrounded"
-        excerpt = fact_excerpt(last, fact)
-        if len(excerpt) <= 120 and stable_fact(excerpt) == fact:
-            value = clean(excerpt, 120)
-            if value and value in last and OWN.search(value):
-                t_label = topic_of(excerpt)
-                if fact in {"relation", "milestone", "commitment"}:
-                    identity = re.findall(r"[A-Za-z]{3,}|[\u3400-\u9fff]{2}", value.lower())
-                    key = f"{fact}:{t_label or '-'}:{hashlib.sha256(' '.join(identity[:4]).encode()).hexdigest()[:12]}"
-                else:
-                    key = f"{fact}:{t_label or '-'}" if fact == "preference" else fact
-                tier = "secret" if confidential else "private_only"
-                mtype = "core_fact" if fact in ("birthday", "milestone") else ("relationship" if fact == "relation" else fact)
-                blocked = await asyncio.to_thread(
-                    store.remember, scope, speaker, tier, key, value, t_label, now, None,
-                    memory_type=mtype, subject_role="self", status="active", confidence="confirmed",
-                )
-                if blocked in ("disabled", "capacity"):
-                    return blocked
-                saved_texts.add(value.lower().rstrip(".。!！"))
-    else:
+    parsed_facts = ()
+    if kind == "private":
+        parsed_facts = (pre_parsed if isinstance(pre_parsed, ObservedFacts)
+                        else parse_message_facts(last, kind=kind, clean_fn=clean))
+        if not parsed_facts and (getattr(parsed_facts, "rejected", False) or non_assertion(last)):
+            return "ownership"
+    if not any(pf.memory_type != "emotion" for pf in parsed_facts):
         quote = grounded_quote(last, model.get("episode"))
         if model.get("episode"):
             reason = "ownership" if quote else "ungrounded"
@@ -224,89 +216,146 @@ async def retain(store, scope, speaker, turns, now, model, clean, *, pre_parsed=
                 importance = min(3, max(0, importance)) if type(importance) is int else 0
                 expires = now + (7 + 7 * importance) * DAY
                 tier = "group_only" if kind == "group" else "secret" if confidential else "private_only"
+                status = "active"
+                if kind == "group":
+                    # No promotion to a personal fact: only reconcile an already
+                    # admitted group quote, for this same room and speaker.
+                    if non_assertion(last):
+                        return "ownership"
+                    matching = [p for p in parse_message_facts(last, kind=kind, clean_fn=clean)
+                                if p.fact_key.startswith(("preference:", "commitment:self:"))]
+                    if matching:
+                        if (len(matching) != 1 or matching[0].text not in value
+                                or matching[0].confidence != "confirmed"):
+                            return "ungrounded"
+                        key, status = matching[0].fact_key, matching[0].status
                 blocked = await asyncio.to_thread(
                     store.remember, scope, speaker, tier, key, value, topic, now, expires,
                     memory_type="episode", subject_role="self" if kind == "private" else "group",
-                    status="active", confidence="confirmed",
+                    status=status, confidence="confirmed",
                 )
                 if blocked in ("disabled", "capacity"):
                     return blocked
                 saved_texts.add(value.lower().rstrip(".。!！"))
 
-    # 2. Semantic-first multilingual facts parsed BEFORE truncation (multi-fact, corrections, cancellations, JA/RU).
-    if kind != "private":
-        if not saved_texts:
-            return "no_episode" if not model.get("episode") else "ungrounded"
-        return
-    parsed_facts = list(pre_parsed) if pre_parsed else parse_message_facts(last, kind=kind, clean_fn=clean)
     for pf in parsed_facts:
-        # Never save third-party reports as the speaker's own core facts.
         if pf.subject_role != "self":
             reason = "ownership"
             continue
-        # Never promote uncertain guesses to confirmed permanent facts.
-        if pf.confidence != "confirmed":
+        if pf.confidence != "confirmed" or not clean(pf.text, 120):
             reason = "ungrounded"
             continue
-        # Do not double-save an emotion row overlapping an already-saved episode from the same turn.
         if pf.memory_type == "emotion" and saved_texts:
-            continue
-        norm_text = pf.text.lower().rstrip(".。!！")
-        if norm_text in saved_texts or any(norm_text in s or s in norm_text for s in saved_texts):
-            if pf.status not in ("cancelled", "closed", "corrected"):
-                continue
-        if pf.status == "cancelled":
-            await asyncio.to_thread(
-                store.cancel_matching, scope, speaker, _cancel_keywords(pf.text), now, pf.text,
-            )
             continue
         tier = "secret" if (pf.confidential or confidential) else "private_only"
         expires = None if pf.permanent else now + (7 + 7 * pf.importance) * DAY
         blocked = await asyncio.to_thread(
-            store.remember, scope, speaker, tier, pf.fact_key, pf.text, topic_of(pf.text) or topic, now, expires,
+            store.remember, scope, speaker, tier, pf.fact_key, pf.text, topic_of(pf.text), now, expires,
             memory_type=pf.memory_type, subject_role=pf.subject_role, event_time=pf.event_time,
             status=pf.status, confidence=pf.confidence,
         )
-        if blocked in ("disabled", "capacity"):
+        if blocked:
             reason = blocked
             continue
-        saved_texts.add(norm_text)
+        saved_texts.add(pf.text)
     return None if saved_texts else reason
 
 
+_WEIGHT = {
+    "core_fact": 6, "preference": 5, "corrected_fact": 6,
+    "commitment": 5, "relationship": 4, "open_loop": 3, "episode": 1,
+}
+
+
+def _visible_candidates(rows, event, now, cooldown_seconds):
+    """Resolve old independent keys before relevance, without rewriting history."""
+    group = event.group is not None
+    owner = event.group if group else getattr(event, "actor", None)
+    scoped = []
+    for row in rows:
+        if not isinstance(row, dict):
+            row = dict(zip(("tier", "text", "topic", "updated", "expires"), row))
+        tier = row["tier"]
+        if (row.get("confidence", "confirmed") != "confirmed"
+                or row.get("status") == "superseded"
+                or row.get("expires") is not None and row["expires"] <= now):
+            continue
+        if hasattr(row, "origin"):
+            bot, kind, target = row.origin
+            if bot != getattr(event, "account", bot):
+                continue
+            if tier != "public" and (kind != ("group" if group else "private")
+                                     or owner is not None and target != owner):
+                continue
+        if "bot" in row and row["bot"] != getattr(event, "account", None):
+            continue
+        if tier != "public":
+            if tier not in ({"group_only"} if group else {"private_only", "secret"}):
+                continue
+            if ("owner" in row and row["owner"] != owner
+                    or "kind" in row and row["kind"] != ("group" if group else "private")
+                    or not group and "speaker" in row and row["speaker"] != owner):
+                continue
+        scoped.append(row)
+
+    def newest(row):
+        return (row.get("updated") or 0, row["tier"] == "secret",
+                row.get("status") in {"cancelled", "closed"}, row.get("fact_key", ""), row["text"])
+
+    seen = set()
+    for row in sorted(scoped, key=newest, reverse=True):
+        tier = row["tier"]
+        if tier in {"private_only", "secret"}:
+            # An old version must not resurface while its replacement is either
+            # throttled or confidential. Never collapse different room speakers.
+            keys = identity_keys(row["text"])
+            if keys:
+                if seen.intersection(keys):
+                    continue
+                seen.update(replaces(row["text"], min(keys)))
+        if tier == "secret" or row.get("status") in {"cancelled", "closed"}:
+            continue
+        last = row.get("last_mentioned") or 0
+        if last and now - last < cooldown_seconds:
+            continue
+        yield row
+
 
 def scoped_hints(rows, event, *, now=None, cooldown_seconds=3600):
-    """Select topic-relevant scoped memories while enforcing privacy tiers and mention throttling."""
+    """Filter first, then rank eligible evidence independently of SQL/result order."""
+    now = time.time() if now is None else now
     topic = topic_of(event.text)
-    recall = RECALL.search(event.text)
-    selected = []
-    for row in rows:
-        if isinstance(row, dict):
-            tier = row["tier"]
-            text = row["text"]
-            label = row["topic"]
-            last_mentioned = float(row.get("last_mentioned") or 0)
-            status = row.get("status", "active")
-            if status in ("cancelled", "closed"):
-                continue
-        else:
-            tier, text, label = row[0], row[1], row[2]
-            last_mentioned = 0.0
-        expires = row.get("expires") if isinstance(row, dict) else row[4] if len(row) >= 5 else None
-        if now is not None and expires is not None and expires <= now:
-            continue
-        if not recall and now is not None and last_mentioned > 0 and now - last_mentioned < cooldown_seconds:
-            continue
+    recall = bool(RECALL.search(event.text))
+    query = recall_terms(event.text)
+    ranked = {}
+    for row in _visible_candidates(rows, event, now, cooldown_seconds):
+        tier, text, label = row["tier"], row["text"], row["topic"]
+        match = bool(topic and label == topic)
         if tier == "public":
-            if topic and label == topic and label in TOPICS:
-                selected.append({"public_anonymous_topic": label})
-        elif tier == ("group_only" if event.group is not None else "private_only") and (
-            (topic and label == topic) or recall
-        ):
-            selected.append({"scope": tier, "detail": text})
-        if len(selected) >= 3:
-            break
-    return selected
+            # Only an anonymous, enumerated topic may leave its source scope.
+            if not match or label not in TOPICS:
+                continue
+            identity = (tier, label)
+            score = 1
+        else:
+            if PRIVATE_FLAG.search(text) or WELLBEING.search(text):
+                continue
+            overlap = len(query & recall_terms(text))
+            if not (recall or match or overlap):
+                continue
+            identity = (tier, text)
+            weight = _WEIGHT.get(row.get("memory_type"), 1)
+            score = 8 * match + 5 * min(overlap, 5) + weight * (2 if recall else 1)
+        updated = row.get("updated") or 0
+        score += 4 / (1 + max(0, now - updated) / (7 * DAY))
+        score -= min(12, 2 * (row.get("mention_count") or 0))
+        rank = (-score, -updated, identity)
+        if identity not in ranked or rank < ranked[identity]:
+            ranked[identity] = rank
+    return [
+        {"public_anonymous_topic": value} if tier == "public" else {"scope": tier, "detail": value}
+        for _, _, (tier, value) in sorted(ranked.values())[:3]
+    ]
 
 
 def room_candidate(social, account, group, now):

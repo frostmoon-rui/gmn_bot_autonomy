@@ -181,6 +181,171 @@ def segment_message(text):
     return segments
 
 
+DATE_EXPR = re.compile(
+    r"\d{1,2}\s*\u6708\s*\d{1,2}\s*[\u65e5\u53f7]?|"
+    r"\b(?:monday|tuesday|wednesday|thursday|friday|saturday|sunday)\b|"
+    r"[\u6708\u706b\u6c34\u6728\u91d1\u571f\u65e5]\u66dc(?:\u65e5)?|\b(?:\u043f\u043e\u043d\u0435\u0434\u0435\u043b\u044c\u043d\u0438\u043a|\u0432\u0442\u043e\u0440\u043d\u0438\u043a|\u0441\u0440\u0435\u0434[\u0430\u0443]|\u0447\u0435\u0442\u0432\u0435\u0440\u0433|\u043f\u044f\u0442\u043d\u0438\u0446[\u0430\u0443]|\u0441\u0443\u0431\u0431\u043e\u0442[\u0430\u0443]|\u0432\u043e\u0441\u043a\u0440\u0435\u0441\u0435\u043d\u044c\u0435)\b|"
+    + DATE_EXPR.pattern, re.I,
+)
+CANCELLATION = re.compile(r"\u53d6\u6d88|\u043e\u0442\u043c\u0435\u043d(?:[\u0435\u0451]\u043d|\u044f\u044e)|\u043d\u0435 \u0441\u043e\u0441\u0442\u043e\u0438\u0442\u0441\u044f|" + CANCELLATION.pattern, re.I)
+COMPLETION = re.compile(
+    r"\u7ed3\u675f|\u5b8c\u4e86|\u7d42\u308f\u3063|\u7d42\u3048|\u7d42\u4e86|\u0437\u0430\u043a\u043e\u043d\u0447|\u0437\u0430\u0432\u0435\u0440\u0448|\u043f\u0440\u043e\u0448[\u0435\u0451]\u043b|is finished|has ended|is done|" + COMPLETION.pattern, re.I,
+)
+CORRECTION = re.compile(
+    r"\u6539\u671f|\u5ef6\u671f|\u79fb\u5230|\u5909\u66f4|\u306b\u5909|\u672c\u5f53\u306f|\u5b9f\u306f|\u043f\u0435\u0440\u0435\u043d\u0435\u0441|\u043f\u0435\u0440\u0435\u043d[\u0435\u0451]\u0441|\u043d\u0430 \u0441\u0430\u043c\u043e\u043c \u0434\u0435\u043b\u0435|rescheduled|postponed|" + CORRECTION.pattern, re.I,
+)
+NEGATION = re.compile(
+    r"\u4e0d\u518d|\u8ba8\u538c|\u4e0d\u559c\u6b22|\u5acc\u3044|\u82e6\u624b|\u597d\u304d\u3058\u3083\u306a\u304f|\u597d\u304d\u3067\u306f\u306a|\u0431\u043e\u043b\u044c\u0448\u0435 \u043d\u0435|\u043d\u0435\u043d\u0430\u0432\u0438\u0436\u0443|stopped liking|" + NEGATION.pattern, re.I,
+)
+_NEUTRAL_EVENT = re.compile(
+    r"^(?:the\s+)?(?:exam|interview|trip|travel|vacation|hiking|hike|meeting|presentation)\b|"
+    r"^(?:\u8003\u8bd5|\u9762\u8bd5|\u65c5\u884c|\u65c5\u6e38|\u5f92\u6b65|\u4f1a\u8bae|\u6f14\u8bb2|\u8a66\u9a13|\u9762\u63a5|\u4f1a\u8b70|\u30cf\u30a4\u30ad\u30f3\u30b0|\u767a\u8868|"
+    r"\u044d\u043a\u0437\u0430\u043c\u0435\u043d|\u0441\u043e\u0431\u0435\u0441\u0435\u0434\u043e\u0432\u0430\u043d\u0438\u0435|\u043f\u043e\u0435\u0437\u0434\u043a|\u043f\u0443\u0442\u0435\u0448\u0435\u0441\u0442\u0432\u0438\u0435|\u043f\u043e\u0445\u043e\u0434|\u0432\u0441\u0442\u0440\u0435\u0447|\u043f\u0440\u0435\u0437\u0435\u043d\u0442\u0430\u0446\u0438)", re.I,
+)
+_EVENT_OWNER = re.compile(r"\b(?:I|my|we|our|\u0443 \u043c\u0435\u043d\u044f|\u043c\u043e\u0439|\u043c\u043e\u044f|\u043c\u043e[\u0435\u0451]|\u044f)\b|\u6211|\u79c1|\u50d5|\u4ffa", re.I)
+_BIRTHDAY_OWNER = re.compile(r"\b(?:my birthday|i was born)\b|\u6211(?:\u7684)?\u751f\u65e5|\u79c1\u306e\u8a95\u751f\u65e5|\u043c\u043e\u0439 \u0434\u0435\u043d\u044c \u0440\u043e\u0436\u0434\u0435\u043d\u0438\u044f", re.I)
+
+
+# A key represents the object, never the speaker's polarity or the event date.
+# Keep distinct interests separate unless the speaker explicitly switches.
+_OBJECTS = {
+    "coffee": r"coffee|\u5496\u5561|\u30b3\u30fc\u30d2\u30fc|\u043a\u043e\u0444\u0435",
+    "tea": r"tea|\u8336|\u304a\u8336|\u7d05\u8336|\u0447\u0430\u0439|\u0447\u0430\u044f",
+    "cats": r"cats?|kittens?|\u732b\u732b?|\u5c0f\u732b|\u30cd\u30b3|\u043a\u043e\u0448(?:\u0435\u043a|\u043a\u0438|\u043a\u0443|\u043a\u0430)|\u043a\u043e\u0442(?:\u0430|\u043e\u0432|\u044b)?",
+    "dogs": r"dogs?|puppies|\u72d7\u72d7?|\u5c0f\u72d7|\u72ac|\u0441\u043e\u0431\u0430\u043a(?:\u0430|\u0438|\u0443)?",
+}
+_EVENTS = {
+    "exam": r"\bexams?\b|\u8003\u8bd5|\u8003\u8a66|\u8a66\u9a13|\u30c6\u30b9\u30c8|\b\u044d\u043a\u0437\u0430\u043c\u0435\u043d\w*",
+    "interview": r"\binterviews?\b|\u9762\u8bd5|\u9762\u8a66|\u9762\u63a5|\b\u0441\u043e\u0431\u0435\u0441\u0435\u0434\u043e\u0432\u0430\u043d\u0438\w*",
+    "trip": r"\b(?:trip|travel|vacation)\b|\u65c5\u884c|\u65c5\u6e38|\u51fa\u6e38|\b(?:\u043f\u043e\u0435\u0437\u0434\u043a|\u043f\u0443\u0442\u0435\u0448\u0435\u0441\u0442\u0432)\w*",
+    "hiking": r"\b(?:hiking|hike)\b|\u5f92\u6b65|\u30cf\u30a4\u30ad\u30f3\u30b0|\b\u043f\u043e\u0445\u043e\u0434\w*",
+    "meeting": r"\bmeeting\b|\u4f1a\u8bae|\u4f1a\u8b70|\u6253\u3061\u5408\u308f\u305b|\b(?:\u0432\u0441\u0442\u0440\u0435\u0447|\u0441\u043e\u0432\u0435\u0449\u0430\u043d\u0438)\w*",
+    "presentation": r"\bpresentation\b|\u6f14\u8bb2|\u6c47\u62a5|\u767a\u8868|\b\u043f\u0440\u0435\u0437\u0435\u043d\u0442\u0430\u0446\u0438\w*",
+}
+_EVENT_NAMES = {name: re.compile(pattern, re.I) for name, pattern in _EVENTS.items()}
+_SWITCH = re.compile(
+    r"\b(?:switched to|instead(?: of)?|rather than|have switched to)\b|\u6539\u6210|\u6539\u559d|\u6362\u6210|"
+    r"\u4e57\u308a\u63db\u3048|\u4ee3\u308f\u308a\u306b|\u306b\u5909\u3048|\u0432\u043c\u0435\u0441\u0442\u043e|\u043f\u0435\u0440\u0435\u0448[\u0435\u0451]\u043b|\u043f\u0435\u0440\u0435\u0448\u043b\u0430", re.I,
+)
+_PREFERENCE = re.compile(
+    r"\bI (?:have |now |really |no longer |used to |still |"
+    r"don't |don't really |do not |stopped |have always ){0,4}"
+    r"(?:like|liked|love|prefer|dislike|hate|liking|switched to)\s+|"
+    r"\u6211(?:\u73b0\u5728|\u73fe\u5728|\u5df2\u7ecf|\u6539\u6210|\u4e0d\u518d|\u4e0d\u592a|\u7279\u522b|\u6700|\u4e00\u76f4|\u66f4|\u5f88|\u4e0d|\u5f00\u59cb){0,4}(?:\u559c\u6b22|\u559c\u6b61|\u8ba8\u538c|\u6539\u559d|\u6362\u6210|\u7231\u559d|\u4e0d\u559d|\u4e0d\u5403)|"
+    r"\b\u044f (?:\u0431\u043e\u043b\u044c\u0448\u0435 |\u0442\u0435\u043f\u0435\u0440\u044c |\u043e\u0447\u0435\u043d\u044c |\u043d\u0435 |\u0443\u0436\u0435 ){0,4}(?:\u043b\u044e\u0431\u043b\u044e|\u043f\u0440\u0435\u0434\u043f\u043e\u0447\u0438\u0442\u0430\u044e|\u043d\u0435\u043d\u0430\u0432\u0438\u0436\u0443|\u043f\u0435\u0440\u0435\u0448[\u0435\u0451]\u043b \u043d\u0430|\u043f\u0435\u0440\u0435\u0448\u043b\u0430 \u043d\u0430)\s+|"
+    r"\b\u043c\u043d\u0435 (?:\u0442\u0435\u043f\u0435\u0440\u044c |\u0431\u043e\u043b\u044c\u0448\u0435 |\u043d\u0435 ){0,4}\u043d\u0440\u0430\u0432[\u0438\u044f]\u0442\u0441\u044f\s+", re.I,
+)
+_JA_PREFERENCE = re.compile(
+    r"(?:\u79c1\u306f|\u50d5\u306f|\u4ffa\u306f|\u79c1\u306f\u4eca\u306f|\u4eca\u306f|\u3082\u3046)(?:\u4eca\u306f|\u3082\u3046|\u4eca|\u7279\u306b)?(.{1,32}?)(?:\u304c|\u306f|\u3092|\u306b)"
+    r"(?:\u5927?\u597d\u304d|\u5acc\u3044|\u82e6\u624b|\u5909\u3048|\u4e57\u308a\u63db\u3048)", re.I,
+)
+_NOT_ASSERTED = re.compile(
+    r"(?:/s(?:\s|$)|\b(?:if|unless|pretend|suppose|hypothetical|would|might|could be|"
+    r"joke|sarcastic|yeah right|imagine|i wish|as if|apparently|used to)\b|"
+    r"\u5982\u679c|\u8981\u662f|\u5047\u8bbe|\u5047\u5982|\u4e07\u4e00|\u6bd4\u5982\u8bf4|\u6253\u4e2a\u6bd4\u65b9|\u5f00\u4e2a\u73a9\u7b11|\u624d\u602a|\u72d7\u5934|\u662f\u5426|\u662f\u4e0d\u662f|\u5417[\u3002\uff01]?$|"
+    r"\u3082\u3057|\u306a\u3089\u3070|\u3068\u3057\u305f\u3089|\u3060\u3063\u305f\u3089|\u305f\u3089\u3069\u3046|\u76ae\u8089|\u3067\u3059\u304b|\u307e\u3059\u304b|\u304b\u3082|"
+    r"\b(?:\u0435\u0441\u043b\u0438|\u0434\u043e\u043f\u0443\u0441\u0442\u0438\u043c|\u0448\u0443\u0447\u0443|\u0448\u0443\u0442\u043a\u0430|\u0441\u0430\u0440\u043a\u0430\u0437\u043c|\u044f\u043a\u043e\u0431\u044b|\u0432\u0434\u0440\u0443\u0433|\u0440\u0430\u0437\u0432\u0435)\b)", re.I,
+)
+_REPORTED = re.compile(
+    r"\b(?:said|says|told|wrote|claims?|quoted|he|she|they|his|her|their|your|someone|according to)\b|"
+    r"\b\w+['\u2019]s\s+(?:birthday|exam|interview|trip|meeting|hike|plan)|"
+    r"\u8f6c\u8ff0|\u542c\u8bf4|\u4ed6\u8bf4|\u5979\u8bf4|\u522b\u4eba\u8bf4|\u670b\u53cb\u8bf4|\u8bf4\u6211|\u8bf4[\uff1a:]|\u636e\u8bf4|"
+    r"(?:\u670b\u53cb|\u540c\u5b66|\u540c\u4e8b|\u5ba4\u53cb|\u4ed6|\u5979|\u4f60|\u522b\u4eba|\u5bb6\u4eba)(?:\u7684)?(?:\u8003\u8bd5|\u9762\u8bd5|\u65c5\u884c|\u751f\u65e5|\u559c\u6b22|\u53d6\u6d88|\u6539\u5230)|"
+    r"(?:\u53cb\u9054|\u5f7c\u5973?|\u4ed6\u4eba|\u540c\u50da)(?:\u304c|\u306f|\u306e)|\u3068\u8a00|\u3063\u3066\u8a00|"
+    r"\b(?:\u0434\u0440\u0443\u0433|\u043f\u043e\u0434\u0440\u0443\u0433\u0430|\u043e\u043d|\u043e\u043d\u0430|\u043e\u043d\u0438|\u0435\u0433\u043e|\u0435\u0451|\u0435\u0435|\u0438\u0445|\u0441\u043a\u0430\u0437\u0430\u043b[\u0430\u0438]?|\u0433\u043e\u0432\u043e\u0440\u0438\u0442|\u0441\u043e\u043e\u0431\u0449\u0438\u043b[\u0430\u0438]?)\b|"
+    r'["\u201c\u201d\u300c\u300d\u300e\u300f\u00ab\u00bb]', re.I,
+)
+
+
+_DENIED = re.compile(
+    r"\b(?:cannot|can't|not true|isn't|wasn't|was not|is not|not (?:cancelled|canceled|over|finished|my)|"
+    r"not going to cancel|won't cancel|is it true|is my|was my|do i|did i|did you|are you)\b|"
+    r"(?:\u6ca1(?:\u6709)?|\u5e76\u672a|\u4e0d\u4f1a|\u4e0d\u66fe|\u4e0d\u662f|\u6ca1\u6709\u8981)(?:\u53d6\u6d88|\u7ed3\u675f|\u6539|\u6211)|"
+    r"\u4e2d\u6b62\u3067\u306f\u306a|\u4e2d\u6b62\u3058\u3083\u306a|\u7d42\u308f\u3063\u3066\u3044\u306a|\u043d\u0435 (?:\u043e\u0442\u043c\u0435\u043d|\u0437\u0430\u0432\u0435\u0440\u0448|\u0437\u0430\u043a\u043e\u043d\u0447)", re.I,
+)
+
+
+def non_assertion(text):
+    """Do not let the episode fallback re-admit a rejected private assertion."""
+    return bool(_is_joke_or_hypothetical(text) or _NOT_ASSERTED.search(text) or _DENIED.search(text)
+                or QUESTION_CUE.search(text)
+                or _REPORTED.search(text) or _subject_of(text) == "other")
+
+
+def preference_objects(text):
+    japanese = _JA_PREFERENCE.search(text)
+    match = _PREFERENCE.search(text)
+    if japanese:
+        obj = japanese[1]
+    elif match:
+        obj = text[match.end():]
+    else:
+        return set()
+    obj = re.split(r"[,\uff0c\u3002.!\uff01;\uff1b]|\b(?:instead|rather than|anymore|now|these days|\u0432\u043c\u0435\u0441\u0442\u043e)\b", obj,
+                   maxsplit=1, flags=re.I)[0].casefold().strip().removesuffix("\u4e86")
+    result = set()
+    for part in re.split(r"\s*(?:[/\u3001]|\u548c|\u4ee5\u53ca|\band\b|\b\u0438\b)\s*", obj):
+        if part:
+            alias = next((k for k, pat in _OBJECTS.items() if re.fullmatch(pat, part)), None)
+            result.add(alias or hashlib.sha256(" ".join(part.split()).encode()).hexdigest()[:16])
+    return result
+
+
+def event_object(text):
+    names = [name for name, pattern in _EVENT_NAMES.items() if pattern.search(text)]
+    return names[0] if len(names) == 1 else ""
+
+
+def identity_keys(text):
+    """Evidence-based lookup for rows written by older parsers, including model echoes."""
+    if BIRTHDAY_RE.search(text):
+        return {"birthday"}
+    objects = preference_objects(text)
+    if objects:
+        return {"preference:" + obj for obj in objects}
+    event = event_object(text)
+    return {"commitment:self:" + event} if event else set()
+
+
+def replaces(text, key):
+    targets = identity_keys(text) | {key}
+    drinks = {"preference:coffee", "preference:tea"}
+    if key.startswith("preference:") and _SWITCH.search(text):
+        previous = re.search(r"(?:instead of|rather than|\u0432\u043c\u0435\u0441\u0442\u043e)\s+(.+)$", text, re.I)
+        if previous:
+            for obj, pattern in _OBJECTS.items():
+                if re.fullmatch(pattern, previous[1].strip(), re.I):
+                    targets.add("preference:" + obj)
+        elif targets & drinks:
+            targets.update(drinks)
+    return targets
+
+
+def recall_terms(text):
+    """Shared aliases, light inflection stripping and adjacent CJK pairs for retrieval only."""
+    value = text.casefold()
+    terms = {name for name, pattern in _EVENT_NAMES.items() if pattern.search(value)}
+    for name, pattern in _OBJECTS.items():
+        if re.search(r"(?<![a-z\u0430-\u044f\u0451])(?:" + pattern + r")(?![a-z\u0430-\u044f\u0451])", value):
+            terms.add(name)
+    if re.search(r"birthday|\u751f\u65e5|\u8a95\u751f\u65e5|\u0434\u0435\u043d\u044c \u0440\u043e\u0436\u0434\u0435\u043d\u0438\u044f", value):
+        terms.add("birthday")
+    for word in re.findall(r"[a-z\u0430-\u044f\u0451]{3,}", value):
+        if word not in _STOP_WORDS:
+            terms.add(word)
+            terms.add(re.sub(r"(?<=...)(?:ing|ies|ed|s|\u0430\u043c\u0438|\u044f\u043c\u0438|\u043e\u0432|\u043e\u0439|\u0430\u043c|\u0430\u0445|\u0443\u044e|\u044b|\u0430|\u044f)$", "", word))
+    for run in re.findall(r"[\u4e00-\u9fff\u3041-\u30ff]+", value):
+        terms.update(pair for i in range(len(run) - 1) if (pair := run[i:i+2]) not in _STOP_WORDS)
+    return terms
+
+
+_STOP_WORDS = set((
+    "the and you that our what have had for was this were any about how remember last time "
+    "really like love now with tell did when from today can has \u043c\u043d\u0435 \u0447\u0442\u043e \u043a\u0430\u043a \u043f\u043e\u043c\u043d\u0438\u0448\u044c "
+    "\u559c\u6b22 \u6211\u7684 \u8bb0\u5f97 \u8fd8\u8bb0 \u4e0a\u6b21 \u73b0\u5728 \u6211\u4eec \u4eca\u5929 \u4e4b\u524d \u597d\u304d \u79c1\u306f \u3067\u3059"
+).split())
+
+
 def _is_whole_message_joke(text):
     tail = text.strip()[-48:]
     return bool(re.search(
@@ -198,12 +363,6 @@ def _subject_of(clause):
     if OTHER_NAME_SUBJECT.search(clause):
         return "other"
     if THIRD_PARTY_SUBJECT.search(clause):
-        if re.search(
-            r"(?:\bI\s+(?:promise|promised|committed|really love|prefer|will|graduated|visited)\b|\u6211(?:\u627f\u8bfa|\u7b54\u5e94|\u559c\u6b22|\u7ea6\u4e86))",
-            clause,
-            re.I,
-        ):
-            return "self"
         return "other"
     if FIRST_PERSON.search(clause):
         return "self"
@@ -211,7 +370,7 @@ def _subject_of(clause):
 
 
 def _compress_clause(clause, anchor_match=None, limit=120):
-    text = " ".join(clause.split()).strip(" ,，、;；.。!！")
+    text = clause.strip(" ,\uff0c\u3001;\uff1b.\u3002!\uff01")
     if len(text) <= limit:
         return text
     if anchor_match is not None:
@@ -244,7 +403,7 @@ def _topic_fingerprint(text):
 
 
 def _extract_from_clause(clause, *, confidential, kind, clean_fn):
-    if _is_joke_or_hypothetical(clause) or QUESTION_CUE.search(clause):
+    if non_assertion(clause):
         return []
     subject = _subject_of(clause)
     if kind == "private" and subject == "group":
@@ -262,8 +421,14 @@ def _extract_from_clause(clause, *, confidential, kind, clean_fn):
 
     # 1. Birthday (core_fact)
     bday = BIRTHDAY_RE.search(clause)
-    if bday and event_time and not is_neg:
-        snippet = _compress_clause(clause[bday.start():] if len(clause) > 120 else clause, None, 120)
+    if bday and event_time and not is_neg and _BIRTHDAY_OWNER.search(clause):
+        dates = DATE_EXPR.findall(clause[bday.start():])
+        if not dates:
+            return []
+        event_time = dates[-1] if is_correction else dates[0]
+        snippet = _compress_clause(clause[bday.start():], None, 120)
+        if event_time not in snippet:
+            return []
         cleaned = clean_fn(snippet, 120)
         if cleaned:
             key = "birthday" if subject == "self" else f"birthday:other:{_topic_fingerprint(clause)}"
@@ -282,8 +447,28 @@ def _extract_from_clause(clause, *, confidential, kind, clean_fn):
             ))
             return results
 
+    # Match a named plan before the generic commitment parser. A date is
+    # mutable metadata. It is never enough evidence to retire a different plan.
+    event = event_object(clause)
+    objects = preference_objects(clause)
+    if event and not objects:
+        if not (_EVENT_OWNER.search(clause) or _NEUTRAL_EVENT.match(clause)):
+            return []
+        if is_cancel or is_complete or event_time or COMMITMENT_RE.search(clause):
+            status = ("cancelled" if is_cancel else "closed" if is_complete else
+                      "corrected" if is_correction else "active")
+            snippet = clause.strip().rstrip(".!;\u3002\uff01\uff1b")
+            if len(snippet) > 120 or not clean_fn(snippet, 120):
+                return []
+            return [ExtractedFact(
+                memory_type="commitment", fact_key="commitment:self:" + event,
+                text=snippet, subject_role="self", event_time=event_time,
+                status=status, confidence=confidence, confidential=confidential,
+                permanent=not is_uncertain and status in {"active", "corrected"}, importance=3,
+            )]
+
     # 2. Plan cancellation or completion
-    if is_cancel or (is_complete and COMMITMENT_RE.search(clause)):
+    if not objects and (is_cancel or (is_complete and COMMITMENT_RE.search(clause))):
         cleaned = clean_fn(_compress_clause(clause, None, 120), 120)
         if cleaned:
             results.append(ExtractedFact(
@@ -301,7 +486,7 @@ def _extract_from_clause(clause, *, confidential, kind, clean_fn):
             return results
 
     # 3. Commitments / appointments / date rescheduling
-    if COMMITMENT_RE.search(clause) or (is_correction and event_time):
+    if not objects and (COMMITMENT_RE.search(clause) or (is_correction and event_time)):
         parts = [p.strip() for p in re.split(r"[；;]|(?:\band also\b|\u53e6\u5916|\u8fd8\u6709)", clause, flags=re.I) if p.strip()]
         for part in parts:
             if _is_joke_or_hypothetical(part) or QUESTION_CUE.search(part):
@@ -354,13 +539,17 @@ def _extract_from_clause(clause, *, confidential, kind, clean_fn):
             return results
 
     # 5. Preferences
-    pref = PREFERENCE_RE.search(clause)
-    if pref and subject == "self":
+    pref = _PREFERENCE.search(clause) or _JA_PREFERENCE.search(clause) or PREFERENCE_RE.search(clause)
+    if pref and objects and (subject == "self" or _JA_PREFERENCE.search(clause)):
+        is_correction = is_correction or bool(_SWITCH.search(clause))
+        # Never derive a canonical identity from only a truncated prefix.
+        if len(clause) > 120:
+            return []
         cleaned = clean_fn(_compress_clause(clause, pref, 120), 120)
         if cleaned:
             results.append(ExtractedFact(
                 memory_type="uncertain" if is_uncertain else ("corrected_fact" if (is_neg or is_correction) else "preference"),
-                fact_key=f"preference:{_topic_fingerprint(cleaned)}",
+                fact_key="preference:" + "+".join(sorted(objects)),
                 text=cleaned,
                 subject_role="self",
                 event_time="",
@@ -434,9 +623,14 @@ def parse_message_facts(text, *, kind="private", clean_fn=None):
     """Run semantic-first extraction on a complete message before truncation."""
     if not isinstance(text, str) or not text.strip():
         return []
-    if _is_whole_message_joke(text):
+    if _is_whole_message_joke(text) or JOKE_OR_SARCASM.search(text) or _REPORTED.search(text):
         return []
-    cleaner = clean_fn or (lambda v, lim=120: " ".join(v.split())[:lim])
+
+    def cleaner(value, limit):
+        if not value or len(value) > limit or value not in text:
+            return ""
+        return value if clean_fn is None or clean_fn(value, limit) else ""
+
     whole_confidential = bool(PRIVATE_FLAG.search(text))
     segments = segment_message(text)
     extracted = []
