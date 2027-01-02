@@ -589,27 +589,31 @@ class SocialEngine:
         elif not confidential:
             self._telemetry(bot, now, "review_failed", failure)
 
-        if confidential:
-            if key[1] == "private":
-                for idx, (text, _) in enumerate(turns):
-                    pre = turn_facts[idx] if idx < len(turn_facts) else ()
-                    if PRIVATE_FLAG.search(text):
-                        await retain(
-                            self.memory, key, speaker, [(text, "")], now,
-                            {"episode": _confidential_episode(text)}, plain, pre_parsed=pre,
-                        )
-                    elif OWN.search(text) and (stable_fact(text) or pre):
-                        await retain(self.memory, key, speaker, [(text, "")], now, {}, plain, pre_parsed=pre)
-            return
-
+        # Count at most one rejected episode per review, even for long conversations.
+        # A broad public topic ID alone is not an episode.
         rejected = []
         for idx, (text, answer) in enumerate(turns):
             pre = turn_facts[idx] if idx < len(turn_facts) else ()
+            evidence = parsed
+            if confidential:
+                if key[1] != "private":
+                    rejected.append("private")
+                    continue
+                if PRIVATE_FLAG.search(text):
+                    evidence = {"episode": _confidential_episode(text)}
+                elif OWN.search(text) and (stable_fact(text) or pre):
+                    evidence = {}
+                else:
+                    rejected.append("private")
+                    continue
+                answer = ""
             reason = await retain(self.memory, key, speaker, [(text, answer)], now,
-                                  parsed, plain, pre_parsed=pre)
+                                  evidence, plain, pre_parsed=pre)
             rejected.append(reason)
         if rejected and all(rejected):
             self._telemetry(bot, now, "memory_filtered", rejected[-1])
+        if confidential:
+            return
 
         feedback = " ".join(user for user, _ in turns[1:])
         direct_feedback = feedback or turns[0][0]

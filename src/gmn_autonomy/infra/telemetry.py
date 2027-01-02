@@ -54,7 +54,7 @@ def _day_iso(now):
 def _clean_detail(detail):
     if not isinstance(detail, str):
         return ""
-    cleaned = "".join(ch for ch in detail.strip().lower() if ch.isalnum() or ch in ("_", "-", ":"))
+    cleaned = "".join(ch for ch in detail.strip().lower() if (ch.isascii() and ch.isalnum()) or ch in ("_", "-", ":"))
     return cleaned[:48]
 
 
@@ -69,6 +69,11 @@ def record_metric(db, bot, now, metric, detail="", delta=1):
     ensure_telemetry_schema(db)
     day = _day_iso(now)
     key_detail = _clean_detail(detail)
+    if metric == "memory_filtered" and key_detail not in {
+        "sensitive", "private", "topic", "group_context", "ungrounded",
+        "ownership", "no_episode", "disabled", "capacity",
+    }:
+        key_detail = "unknown"
     db.execute(
         """INSERT INTO autonomy_telemetry_daily(bot, day, metric, detail, count, updated)
            VALUES(?, ?, ?, ?, ?, ?)

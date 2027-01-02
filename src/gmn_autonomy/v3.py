@@ -18,6 +18,12 @@ WORD = {
     "cooking": r"cooking|baking|recipe|\u70d8\u7119|\u505a\u996d",
     "plants": r"gardening|plants?|\u56ed\u827a|\u690d\u7269",
     "weather": r"weather|rain|clouds?|\u5929\u6c14|\u4e0b\u96e8",
+    "tech": r"\b(?:tech|technology|coding|programming|computers?|laptops?|robotics)\b|\u7f16\u7a0b|\u7535\u8111|\u79d1\u6280|\u673a\u5668\u4eba",
+    "travel": r"\b(?:travel(?:ling|ing)?|trips?|hiking|sightseeing)\b|\u65c5\u6e38|\u65c5\u884c|\u5f92\u6b65",
+    "food": r"\b(?:food|lunch|dinner|noodles|pizza)\b|\u7f8e\u98df|\u706b\u9505|\u5403\u996d|\u5348\u996d",
+    "movies": r"\b(?:movies?|films?|cinema)\b|\u7535\u5f71|\u5f71\u9662",
+    "study": r"\b(?:study|studying|studied|homework|revision)\b|\u5b66\u4e60|\u590d\u4e60|\u4f5c\u4e1a",
+    "photography": r"\b(?:photography|photos?|cameras?)\b|\u6444\u5f71|\u62cd\u7167|\u76f8\u673a",
 }
 TOPIC_WORDS = {name: re.compile(pattern, re.I) for name, pattern in WORD.items()}
 PRIVATE_FLAG = re.compile(r"\u4fdd\u5bc6|\u5225\u544a\u8a34|\u5225\u5916\u50b3|\u79d8\u5bc6|\u7955\u5bc6|keep it private|between us|don't tell anyone|keep this private|\u522b\u544a\u8bc9\u522b\u4eba|\u53ea\u80fd\u4f60\u77e5\u9053|\u6211\u4eec\u4e4b\u95f4\u7684\u79d8\u5bc6|\u522b\u5916\u4f20", re.I)
@@ -46,12 +52,15 @@ TIME = re.compile(r"\btomorrow\b|\u660e\u5929|\u660e\u65e5", re.I)
 JOKE = re.compile(r"\b(?:lol|lmao|jk|just kidding|not really|sarcasm)\b|开玩笑|哈哈|反话|手动狗头|🙃", re.I)
 POSITIVE_REPLY = re.compile(r"\b(?:thanks|thank you|I appreciate)\b|谢谢|感谢|有心了", re.I)
 WELLBEING = re.compile(r"\bI (?:have|caught) a cold\b|\u6211(?:\u6709\u70b9|\u5f97\u4e86|\u6709\u70b9\u513f|\u597d\u50cf)?\u611f\u5192", re.I)
+REPORTED_SPEECH = re.compile(
+    r"\b(?:said|says|told me|wrote)\s*[:,'\x22\u201c]|\u8bf4[\s\uff1a:\u201c]*\u6211", re.I,
+)
 GROUP_RESTRICTED = re.compile(
     r"@|https?://|\b(?:phone|email|address|birthday|password|secret|contact|passport)\b|"
     r"\u751f\u65e5|\u8054\u7cfb|\u806f\u7d61|\u96fb\u8a71|\u7535\u8bdd|\u5bc6\u78bc|\u8eab\u4efd\u8b49",
     re.I,
 )
-GROUP_SAFE = re.compile(r"\b(?:tonight|today|we saw|we played)\b|\u521a\u624d|\u5927\u5bb6|\u6211\u4eec|\u665a\u4e0a|\u4eca\u5929", re.I)
+GROUP_SAFE = re.compile(r"\b(?:tonight|today|we saw|we played|we watched|we went|we had|we tried|we studied|we took|together|last night)\b|\u4e00\u8d77|\u6628\u665a|\u521a\u521a|\u521a\u624d|\u5927\u5bb6|\u6211\u4eec|\u665a\u4e0a|\u4eca\u5929", re.I)
 TOOL_INTENTS = {
     "earthquake": re.compile(r"(?:did (?:we just have|an earthquake just happen)|was that an earthquake|any recent earthquakes|\u521a\u624d(?:\u662f\u4e0d\u662f|\u6709\u6ca1\u6709)?\u5730\u9707(?:\u4e86)?(?:\u5417)?|\u6700\u8fd1\u6709\u5730\u9707\u5417)", re.I),
     "status": re.compile(r"(?:how is your system running|how is your bot status|are you running normally|\u4f60(?:\u73b0\u5728)?(?:\u8fd0\u884c)?(?:\u72b6\u6001\u600e\u4e48\u6837|\u8fd0\u884c\u6b63\u5e38\u5417))", re.I),
@@ -160,19 +169,25 @@ async def retain(store, scope, speaker, turns, now, model, clean, *, pre_parsed=
     topic = topic_of(last)
     kind = scope[1]
     confidential = PRIVATE_FLAG.search(last)
+    if kind == "private" and REPORTED_SPEECH.search(last):
+        return "ownership"
     if kind == "group" and GROUP_RESTRICTED.search(last):
         return "sensitive"
     if WELLBEING.search(last) or not clean(last, len(last)):
         return "sensitive"
     if topic and not confidential and ((kind == "group" and GROUP_SAFE.search(last)) or SHARE.search(last)):
-        await asyncio.to_thread(store.remember, scope, speaker, "public", topic, topic, topic, now, now + 14 * DAY)
+        blocked = await asyncio.to_thread(store.remember, scope, speaker, "public", topic, topic, topic, now, now + 14 * DAY)
+        if blocked == "disabled":
+            return "disabled"
     if kind == "group" and (confidential or not topic or not GROUP_SAFE.search(last)):
         return "private" if confidential else "topic" if not topic else "group_context"
 
     # 1. Classic legacy core-fact & model episode retention (preserves exact existing semantics).
     saved_texts = set()
+    reason = "no_episode"
     fact = stable_fact(last) if kind == "private" and OWN.search(last) else ""
     if fact:
+        reason = "ungrounded"
         excerpt = fact_excerpt(last, fact)
         if len(excerpt) <= 120 and stable_fact(excerpt) == fact:
             value = clean(excerpt, 120)
@@ -185,13 +200,17 @@ async def retain(store, scope, speaker, turns, now, model, clean, *, pre_parsed=
                     key = f"{fact}:{t_label or '-'}" if fact == "preference" else fact
                 tier = "secret" if confidential else "private_only"
                 mtype = "core_fact" if fact in ("birthday", "milestone") else ("relationship" if fact == "relation" else fact)
-                await asyncio.to_thread(
+                blocked = await asyncio.to_thread(
                     store.remember, scope, speaker, tier, key, value, t_label, now, None,
                     memory_type=mtype, subject_role="self", status="active", confidence="confirmed",
                 )
+                if blocked in ("disabled", "capacity"):
+                    return blocked
                 saved_texts.add(value.lower().rstrip(".。!！"))
     else:
         quote = grounded_quote(last, model.get("episode"))
+        if model.get("episode"):
+            reason = "ownership" if quote else "ungrounded"
         # Verify the entire source span before normalization or length clipping.
         if (
             isinstance(quote, str) and quote and quote in last
@@ -205,11 +224,13 @@ async def retain(store, scope, speaker, turns, now, model, clean, *, pre_parsed=
                 importance = min(3, max(0, importance)) if type(importance) is int else 0
                 expires = now + (7 + 7 * importance) * DAY
                 tier = "group_only" if kind == "group" else "secret" if confidential else "private_only"
-                await asyncio.to_thread(
+                blocked = await asyncio.to_thread(
                     store.remember, scope, speaker, tier, key, value, topic, now, expires,
                     memory_type="episode", subject_role="self" if kind == "private" else "group",
                     status="active", confidence="confirmed",
                 )
+                if blocked in ("disabled", "capacity"):
+                    return blocked
                 saved_texts.add(value.lower().rstrip(".。!！"))
 
     # 2. Semantic-first multilingual facts parsed BEFORE truncation (multi-fact, corrections, cancellations, JA/RU).
@@ -221,9 +242,11 @@ async def retain(store, scope, speaker, turns, now, model, clean, *, pre_parsed=
     for pf in parsed_facts:
         # Never save third-party reports as the speaker's own core facts.
         if pf.subject_role != "self":
+            reason = "ownership"
             continue
         # Never promote uncertain guesses to confirmed permanent facts.
         if pf.confidence != "confirmed":
+            reason = "ungrounded"
             continue
         # Do not double-save an emotion row overlapping an already-saved episode from the same turn.
         if pf.memory_type == "emotion" and saved_texts:
@@ -239,14 +262,16 @@ async def retain(store, scope, speaker, turns, now, model, clean, *, pre_parsed=
             continue
         tier = "secret" if (pf.confidential or confidential) else "private_only"
         expires = None if pf.permanent else now + (7 + 7 * pf.importance) * DAY
-        await asyncio.to_thread(
+        blocked = await asyncio.to_thread(
             store.remember, scope, speaker, tier, pf.fact_key, pf.text, topic_of(pf.text) or topic, now, expires,
             memory_type=pf.memory_type, subject_role=pf.subject_role, event_time=pf.event_time,
             status=pf.status, confidence=pf.confidence,
         )
+        if blocked in ("disabled", "capacity"):
+            reason = blocked
+            continue
         saved_texts.add(norm_text)
-    if not fact and model.get("episode") and not saved_texts:
-        return "ungrounded" if not quote else "ownership"
+    return None if saved_texts else reason
 
 
 

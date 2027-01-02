@@ -54,7 +54,8 @@ CREATE TABLE IF NOT EXISTS social_pending_delivery(
  kind TEXT NOT NULL, owner INTEGER NOT NULL, due REAL, topic TEXT);
 """ + OUTCOME_SCHEMA
 
-TOPICS = frozenset({"astronomy", "cats", "music", "games", "books", "cooking", "plants", "weather"})
+TOPICS = frozenset({"astronomy", "cats", "music", "games", "books", "cooking", "plants", "weather",
+                    "tech", "travel", "food", "movies", "study", "photography"})
 TYPES = frozenset({"exam", "interview", "presentation", "performance", "wellbeing"})
 MEMORY_EXTRA_COLS = (
     ("memory_type", "TEXT NOT NULL DEFAULT 'episode'"),
@@ -207,7 +208,7 @@ class MemoryStore:
         with closing(self.episodes.connect()) as db, db:
             db.execute("BEGIN IMMEDIATE")
             if not self._allowed(db, source_scope, source_speaker):
-                return
+                return "disabled"
             migrate_memory_v3(db)
             if tier == "secret":
                 db.execute(
@@ -235,7 +236,7 @@ class MemoryStore:
                     (tier, key, *scope, speaker),
                 ).fetchone()
                 if count >= 32 and not existing:
-                    return
+                    return "capacity"
             db.execute(
                 """INSERT INTO social_memories_v3(
                        bot,kind,owner,speaker,tier,fact_key,text,topic,updated,expires,
